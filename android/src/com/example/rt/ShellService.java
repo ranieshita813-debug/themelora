@@ -7,10 +7,11 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.util.Base64;
+import android.content.pm.ApplicationInfo;
 import android.os.IBinder;
 import android.os.Environment;
 import android.content.res.AssetManager;
+import android.util.Base64;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -114,20 +115,22 @@ public class ShellService extends Service {
                 .edit().putString(KEY, newToken()).apply();
     }
 
-    /** Extract all bundled static binaries from APK assets/bin/ to shared storage
-     *  (executable) so commands like busybox curl/wget work without Termux. */
+    /** Extract all bundled static binaries from APK assets/bin/ to the app's
+     *  native library directory (executable on Android). This avoids the noexec
+     *  mount on app private dirs and shared storage. */
     public static void extractStaticBinariesFromAssets(Context c) {
         try {
             AssetManager am = c.getAssets();
             String[] files = am.list("bin");
             if (files == null) return;
-            File sd = Environment.getExternalStorageDirectory();
-            File destDir = new File(sd, "Android/data/" + c.getPackageName() + "/files");
-            destDir.mkdirs();
+            // Use app's native library dir: /data/data/<pkg>/lib/
+            ApplicationInfo ai = c.getApplicationInfo();
+            File nativeDir = new File(ai.nativeLibraryDir);
+            nativeDir.mkdirs();
             for (String name : files) {
                 if (name == null || name.isEmpty()) continue;
                 try (InputStream in = am.open("bin/" + name)) {
-                    File out = new File(destDir, name);
+                    File out = new File(nativeDir, name);
                     try (FileOutputStream fout = new FileOutputStream(out)) {
                         byte[] buf = new byte[8192];
                         int n;

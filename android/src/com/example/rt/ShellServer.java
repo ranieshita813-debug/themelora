@@ -3,6 +3,7 @@ package com.example.rt;
 import org.json.JSONObject;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.os.Environment;
 
 import java.io.BufferedInputStream;
@@ -60,12 +61,12 @@ public class ShellServer {
         this.token = token;
         this.dir = dir;
         this.port = port;
-        // Collect static binaries from shared storage (executable).
+        // Collect static binaries from app's native lib dir (executable on Android).
         this.binaries = new ArrayList<>();
-        File sd = Environment.getExternalStorageDirectory();
-        File binDir = new File(sd, "Android/data/" + ctx.getPackageName() + "/files");
-        if (binDir.exists()) {
-            File[] extracted = binDir.listFiles();
+        ApplicationInfo ai = ctx.getApplicationInfo();
+        File nativeDir = new File(ai.nativeLibraryDir);
+        if (nativeDir.exists()) {
+            File[] extracted = nativeDir.listFiles();
             if (extracted != null) {
                 for (File f : extracted) {
                     if (f.isFile() && f.canRead() && f.canExecute()) {
@@ -270,10 +271,8 @@ public class ShellServer {
             pathBuilder.append(termuxPrefix).append("/bin:");
             pathBuilder.append(termuxPrefix).append("/xbin:");
         }
-        // Add shared storage where bundled curl/wget are extracted (executable).
-        pathBuilder.append(Environment.getExternalStorageDirectory().getAbsolutePath())
-                .append("/Android/data/").append(ctx.getPackageName())
-                .append("/files:");
+        // Add app's native lib dir where bundled curl/wget are extracted (executable on Android).
+        pathBuilder.append(ctx.getApplicationInfo().nativeLibraryDir).append(":");
         pathBuilder.append("/data/local/bin:/data/local/tmp:/bin:/usr/bin");
 
         String[] envp = {
