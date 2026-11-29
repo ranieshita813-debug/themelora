@@ -2,6 +2,8 @@ package com.example.rt;
 
 import org.json.JSONObject;
 
+import android.os.Environment;
+
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
@@ -151,6 +153,7 @@ public class ShellServer {
                     runCommand(out, tok, cmd);
                 }
             } else if ("/install".equals(path)) {
+                String tok = queryParam(query, "token");
                 String apk = queryParam(query, "apk");
                 if (apk == null || apk.isEmpty()) {
                     send(out, 400, "text/plain", "missing apk path");
