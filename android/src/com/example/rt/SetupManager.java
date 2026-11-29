@@ -122,7 +122,7 @@ public final class SetupManager {
         File f = stateFile();
         try {
             String content = state.name() + "\n" + (version == null ? "" : version) + "\n";
-            Files.writeString(f.toPath(), content, StandardCharsets.UTF_8);
+            Files.write(f.toPath(), content.getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             Log.e(TAG, "Failed to write setup state", e);
         }

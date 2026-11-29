@@ -2,7 +2,6 @@ package com.example.rt;
 
 import android.app.Activity;
 import android.content.pm.ApplicationInfo;
-import android.os.AsyncTask;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -168,6 +167,9 @@ public class SetupActivity extends Activity {
         new Thread(() -> {
             try {
                 setupMgr.writeState(SetupState.EXTRACTING, null);
+                // Clear leftovers from a failed attempt; otherwise extraction collides
+                // with existing entries (e.g. symlinks already present).
+                recursiveDelete(setupMgr.getRootfsTmpDir());
                 setupMgr.getRootfsTmpDir().mkdirs();
 
                 TarExtractor.extract(tarball, setupMgr.getRootfsTmpDir(),
@@ -198,7 +200,7 @@ public class SetupActivity extends Activity {
     }
 
     private void verifyRootfs() {
-        setStatus("Verifying", "Verifying rootfs through proot...");
+        mainHandler.post(() -> setStatus("Verifying", "Verifying rootfs through proot..."));
         File proot = new File(setupMgr.getFilesDir().getParent(),
                 "lib/arm64-v8a/libproot.so");
         if (!proot.exists()) {
@@ -206,7 +208,7 @@ public class SetupActivity extends Activity {
             proot = null;
             android.content.pm.ApplicationInfo ai = getApplicationInfo();
             File nd = new File(ai.nativeLibraryDir);
-            if (nd != null && nd.exists()) {
+            if (nd.exists()) {
                 File[] libs = nd.listFiles();
                 if (libs != null) {
                     for (File f : libs) {

@@ -126,7 +126,7 @@ public class ShellService extends Service {
                     "ws_url=ws://" + ip + ":" + PORT + "/shell\n" +
                     "cmd_url=http://" + ip + ":" + PORT + "/cmd\n" +
                     "auth=Authorization: Bearer <TOKEN>\n";
-            Files.writeString(f.toPath(), info, StandardCharsets.UTF_8);
+            Files.write(f.toPath(), info.getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) {
         }
     }

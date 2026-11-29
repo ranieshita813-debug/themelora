@@ -1,22 +1,23 @@
 package com.example.rt;
 
+import android.os.ParcelFileDescriptor;
+
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.lang.reflect.Field;
 
 /**
  * Starts an interactive shell inside a real PTY so the WebSocket shell gets a
- * controlling terminal (fixes "can't find tty fd" and the lack of any input).
+ * controlling terminal.
  *
- * The native {@code startShell} allocates a PTY, forks, and the child calls
+ * <p>The native {@code startShell} allocates a PTY, forks, and the child calls
  * {@code setsid()}, acquires the slave as its controlling terminal, and execs
- * {@code /system/bin/sh -i}. The parent keeps the master fd; Java wraps it in
- * {@link FileInputStream}/{@link FileOutputStream} to shuttle bytes to/from the
- * WebSocket. {@link #destroy()} closes the master and signals the child.
+ * the shell. The parent keeps the master fd. That fd is adopted into a
+ * {@link ParcelFileDescriptor}, which is the supported way to wrap a raw fd on
+ * Android (no reflection on {@code FileDescriptor}).
  */
 public final class PtyHelper {
 
@@ -24,36 +25,37 @@ public final class PtyHelper {
         System.loadLibrary("malorapty");
     }
 
+    private final ParcelFileDescriptor pfd;
     private final int master;
     private final int pid;
     private final InputStream in;   // shell output -> WebSocket
     private final OutputStream out; // WebSocket keystrokes -> shell stdin
     private volatile boolean closed = false;
 
-    private PtyHelper(int master, int pid, InputStream in, OutputStream out) {
+    private PtyHelper(ParcelFileDescriptor pfd, int master, int pid,
+                      InputStream in, OutputStream out) {
+        this.pfd = pfd;
         this.master = master;
         this.pid = pid;
         this.in = in;
         this.out = out;
     }
 
-    /**
-     * Packed long: low 32 bits = master fd, high 32 bits = child pid.
-     */
+    /** Packed long: low 32 bits = master fd, high 32 bits = child pid. */
     private static native long startShell(String workdir, String[] envp);
 
     /**
-     * Apply terminal size (rows/cols) to the PTY master via TIOCSWINSZ.
+     * Applies terminal size (rows/cols) to the PTY master via TIOCSWINSZ.
      *
      * @return 0 on success, -1 on failure.
      */
     private static native int setWinsize(int master, int rows, int cols);
 
     /**
-     * Start {@code /system/bin/sh -i} in a new PTY with {@code workdir} as its cwd
-     * and {@code envp} as its environment.
+     * Starts the shell in a new PTY with {@code workdir} as its cwd and
+     * {@code envp} as its environment.
      *
-     * @throws IOException if the PTY could not be allocated or streams could not be made.
+     * @throws IOException if the PTY could not be allocated.
      */
     public static PtyHelper start(String workdir, String[] envp) throws IOException {
         long packed = startShell(workdir, envp);
@@ -62,18 +64,12 @@ public final class PtyHelper {
         if (master < 0) {
             throw new IOException("failed to allocate PTY / start shell");
         }
-        FileDescriptor fd = new FileDescriptor();
-        try {
-            Field fld = FileDescriptor.class.getDeclaredField("fd");
-            fld.setAccessible(true);
-            fld.setInt(fd, master);
-        } catch (ReflectiveOperationException e) {
-            closeNumericFd(master);
-            throw new IOException("cannot wrap master fd", e);
-        }
+        // Adopt the fd; the ParcelFileDescriptor owns it from here on.
+        ParcelFileDescriptor pfd = ParcelFileDescriptor.adoptFd(master);
+        FileDescriptor fd = pfd.getFileDescriptor();
         InputStream in = new FileInputStream(fd);
         OutputStream out = new FileOutputStream(fd);
-        return new PtyHelper(master, pid, in, out);
+        return new PtyHelper(pfd, master, pid, in, out);
     }
 
     /** Bytes arriving from the shell (written to the WebSocket). */
@@ -99,41 +95,33 @@ public final class PtyHelper {
         return setWinsize(master, rows, cols) == 0;
     }
 
-    /** Close the master fd and terminate the shell process group. */
+    /** Kill the shell's process group and release the master fd. Idempotent. */
     public void destroy() {
-        if (closed) return;
-        closed = true;
-        try {
-            if (pid > 0) {
-                // Child is a session leader; signal its whole process group.
-                try {
-                    android.system.Os.kill(-pid, 9); // SIGKILL
-                } catch (Throwable ignored) {
-                    // Fall back: closing the master gives the child EIO and it exits.
-                }
-            }
-        } finally {
-            try {
-                in.close();
-            } catch (IOException ignored) {
-            }
-            try {
-                out.close();
-            } catch (IOException ignored) {
-            }
-            closeNumericFd(master);
+        if (closed) {
+            return;
         }
-    }
-
-    /** Close a raw numeric fd by wrapping it in a fresh FileDescriptor. */
-    private static void closeNumericFd(int fd) {
+        closed = true;
+        if (pid > 0) {
+            try {
+                // The child is a session leader; signal its whole process group.
+                android.system.Os.kill(-pid, 9); // SIGKILL
+            } catch (Throwable ignored) {
+                // Closing the master below also makes the child get EIO and exit.
+            }
+        }
+        // The streams do not own the fd separately: closing them closes the
+        // fd once, and the ParcelFileDescriptor close is then a no-op.
         try {
-            FileDescriptor fdObj = new FileDescriptor();
-            Field fld = FileDescriptor.class.getDeclaredField("fd");
-            fld.setAccessible(true);
-            fld.setInt(fdObj, fd);
-            new FileInputStream(fdObj).close();
-        } catch (Throwable ignored) {
+            in.close();
+        } catch (IOException ignored) {
+        }
+        try {
+            out.close();
+        } catch (IOException ignored) {
+        }
+        try {
+            pfd.close();
+        } catch (IOException ignored) {
         }
     }
 }

@@ -138,7 +138,11 @@ public final class DownloadTask {
         }
 
         listener.onStage("Downloading");
-        downloadChunk(existing, supportsRanges, remoteSize);
+        // A complete partial file would get HTTP 416 on a Range request; skip straight
+        // to verification in that case.
+        if (!(remoteSize > 0 && existing == remoteSize)) {
+            downloadChunk(existing, supportsRanges, remoteSize);
+        }
 
         if (cancelled) {
             return;
@@ -243,7 +247,11 @@ public final class DownloadTask {
         while (attempt < SetupConstants.MAX_DOWNLOAD_RETRIES && !cancelled) {
             attempt++;
             try {
-                doDownload(startPos, supportsRanges, remoteSize);
+                // Resume from what is already on disk (a failed attempt may have
+                // written more than the original starting offset).
+                long resumeFrom = (attempt == 1) ? startPos
+                        : (tmpFile.exists() ? tmpFile.length() : 0);
+                doDownload(resumeFrom, supportsRanges, remoteSize);
                 return; // success
             } catch (IOException e) {
                 if (cancelled) {

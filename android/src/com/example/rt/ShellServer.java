@@ -381,7 +381,7 @@ public class ShellServer {
             final ByteArrayOutputStream finalBuf = buf;
             Thread drain = new Thread(() -> {
                 try (InputStream in = p.getInputStream()) {
-                    in.transferTo(finalBuf);
+                    drain(in, finalBuf);
                 } catch (IOException ignored) {
                 }
             });
@@ -414,7 +414,7 @@ public class ShellServer {
             return;
         }
 
-        String body = code + "\n" + buf.toString(StandardCharsets.UTF_8);
+        String body = code + "\n" + new String(buf.toByteArray(), StandardCharsets.UTF_8);
         byte[] b = body.getBytes(StandardCharsets.UTF_8);
         String head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n" +
                 "Content-Length: " + b.length + "\r\nConnection: close\r\n\r\n";
@@ -450,7 +450,7 @@ public class ShellServer {
             final ByteArrayOutputStream finalBuf = buf;
             Thread drain = new Thread(() -> {
                 try (InputStream in = p.getInputStream()) {
-                    in.transferTo(finalBuf);
+                    drain(in, finalBuf);
                 } catch (IOException ignored) {
                 }
             });
@@ -483,7 +483,7 @@ public class ShellServer {
             return;
         }
 
-        String body = code + "\n" + buf.toString(StandardCharsets.UTF_8);
+        String body = code + "\n" + new String(buf.toByteArray(), StandardCharsets.UTF_8);
         byte[] b = body.getBytes(StandardCharsets.UTF_8);
         String head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n" +
                 "Content-Length: " + b.length + "\r\nConnection: close\r\n\r\n";
@@ -713,6 +713,15 @@ public class ShellServer {
         out.write(head.getBytes(StandardCharsets.US_ASCII));
         out.write(b);
         out.flush();
+    }
+
+    /** Copies all remaining bytes (InputStream.transferTo needs API 33). */
+    private static void drain(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            out.write(buf, 0, n);
+        }
     }
 
     private static String readLine(InputStream in) throws IOException {
