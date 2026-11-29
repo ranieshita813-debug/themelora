@@ -238,10 +238,23 @@ public class ShellServer {
         String fullCmd = cmd + " 2>&1";
 
         // Prepend busybox if available so commands like curl, wget, tar, unzip, vi
-        // work without Termux installed.
+        // work without Termux installed. The app's files dir is mounted noexec on
+        // Android, so run busybox from /data/local/tmp/ if needed.
         String busyboxPrefix = "";
-        if (busybox != null && busybox.exists() && busybox.canExecute()) {
-            busyboxPrefix = busybox.getAbsolutePath() + " -- ";
+        File bb = busybox;
+        if (bb != null && bb.exists() && bb.canRead()) {
+            File tmpBb = new File("/data/local/tmp/busybox");
+            if (!tmpBb.exists()) {
+                try {
+                    java.nio.file.Files.copy(bb.toPath(), tmpBb.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    tmpBb.setExecutable(true);
+                } catch (Exception ignored) {
+                }
+            }
+            if (tmpBb.exists() && tmpBb.canExecute()) {
+                busyboxPrefix = tmpBb.getAbsolutePath() + " -- ";
+            }
         }
 
         // Build a Termux-aware PATH so commands like pkg, curl, tsu, etc. resolve
