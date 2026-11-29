@@ -36,6 +36,21 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
+ * Strips NUL (0x00) characters from strings before they are passed to native
+ * APIs (exec, File, etc.) which reject them with "null character not allowed".
+ */
+final class NullSanitizer {
+    private NullSanitizer() {}
+
+    static String strip(String s) {
+        if (s == null) {
+            return null;
+        }
+        return s.replace("\0", "");
+    }
+}
+
+/**
  * Small HTTP + WebSocket server with no external libraries.
  *
  *   ws://host:PORT/shell           WebSocket shell (first text frame must be
@@ -244,13 +259,13 @@ public class ShellServer {
                 String authHeader = headers.get("authorization");
                 String given = null;
                 if (authHeader != null && authHeader.startsWith("Bearer ")) {
-                    given = authHeader.substring("Bearer ".length()).trim();
+                    given = NullSanitizer.strip(authHeader.substring("Bearer ".length()).trim());
                 }
                 if (!authOk(given)) {
                     send(out, 401, "text/plain", "unauthorized");
                     return;
                 }
-                String cmd = queryParam(query, "cmd");
+                String cmd = NullSanitizer.strip(queryParam(query, "cmd"));
                 if (cmd == null || cmd.isEmpty()) {
                     serveCmdUi(out);
                 } else {
@@ -260,7 +275,7 @@ public class ShellServer {
             }
 
             // Legacy query-token auth for /ui, /files (browser UI)
-            if (!authOk(queryParam(query, "token"))) {
+            if (!authOk(NullSanitizer.strip(queryParam(query, "token")))) {
                 send(out, 401, "text/plain", "unauthorized");
                 return;
             }
@@ -324,6 +339,7 @@ public class ShellServer {
      * otherwise runs on the host via /system/bin/sh -c.
      */
     private void runCommand(OutputStream out, String cmd) throws IOException {
+        cmd = NullSanitizer.strip(cmd);
         if (cmd == null || cmd.isEmpty()) {
             send(out, 400, "text/plain", "missing cmd");
             return;
@@ -642,6 +658,11 @@ public class ShellServer {
     }
 
     private void serveFile(OutputStream out, String name) throws IOException {
+        name = NullSanitizer.strip(name);
+        if (name == null || name.isEmpty()) {
+            send(out, 400, "text/plain", "missing file name");
+            return;
+        }
         File f = new File(dir, name);
         boolean inside = f.getCanonicalFile().getParentFile().equals(dir.getCanonicalFile());
         if (!inside || !isImage(f)) {
@@ -711,9 +732,9 @@ public class ShellServer {
             int eq = kv.indexOf('=');
             if (eq > 0 && kv.substring(0, eq).equals(key)) {
                 try {
-                    return URLDecoder.decode(kv.substring(eq + 1), StandardCharsets.UTF_8);
+                    return NullSanitizer.strip(URLDecoder.decode(kv.substring(eq + 1), StandardCharsets.UTF_8));
                 } catch (Exception e) {
-                    return kv.substring(eq + 1);
+                    return NullSanitizer.strip(kv.substring(eq + 1));
                 }
             }
         }
@@ -741,7 +762,7 @@ public class ShellServer {
     private void websocketSession(Socket s, InputStream in, OutputStream out) throws IOException {
         s.setSoTimeout(5_000);
         Frame first = readFrame(in);
-        String given = (first != null && first.opcode == 1) ? tokenFrom(first.text()) : null;
+        String given = NullSanitizer.strip(tokenFrom(first.text()));
         if (!authOk(given)) {
             writeFrame(out, 8, closePayload(1008));
             return;
