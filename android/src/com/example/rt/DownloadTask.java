@@ -133,8 +133,8 @@ public final class DownloadTask {
 
         long remoteSize = remoteContentLength();
         if (remoteSize <= 0) {
-            listener.onFailure("Unable to determine remote file size");
-            return;
+            // Unknown size; proceed without progress percentage
+            remoteSize = -1;
         }
 
         listener.onStage("Downloading");
@@ -166,6 +166,15 @@ public final class DownloadTask {
     }
 
     private long remoteContentLength() throws IOException {
+        // Try HEAD first (lighter), fall back to GET if needed
+        long size = headContentLength();
+        if (size > 0) {
+            return size;
+        }
+        return getContentLength();
+    }
+
+    private long headContentLength() throws IOException {
         URL u = new URL(url);
         HttpURLConnection conn = (HttpURLConnection) u.openConnection();
         conn.setInstanceFollowRedirects(false);
@@ -187,6 +196,37 @@ public final class DownloadTask {
                 }
             }
             if (code == HttpURLConnection.HTTP_OK) {
+                return conn.getContentLengthLong();
+            }
+        } finally {
+            conn.disconnect();
+        }
+        return -1;
+    }
+
+    private long getContentLength() throws IOException {
+        URL u = new URL(url);
+        HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(SetupConstants.DOWNLOAD_TIMEOUT_MS);
+        conn.setReadTimeout(SetupConstants.DOWNLOAD_TIMEOUT_MS);
+        try {
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307) {
+                String loc = conn.getHeaderField("Location");
+                if (loc != null) {
+                    URL redirect = new URL(u, loc);
+                    conn = (HttpURLConnection) redirect.openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(SetupConstants.DOWNLOAD_TIMEOUT_MS);
+                    conn.setReadTimeout(SetupConstants.DOWNLOAD_TIMEOUT_MS);
+                    code = conn.getResponseCode();
+                }
+            }
+            if (code == HttpURLConnection.HTTP_OK
+                    || code == HttpURLConnection.HTTP_PARTIAL) {
                 return conn.getContentLengthLong();
             }
         } finally {
@@ -278,7 +318,9 @@ public final class DownloadTask {
                 while ((n = in.read(buf)) != -1 && !cancelled) {
                     raf.write(buf, 0, n);
                     written += n;
-                    int percent = (int) ((written * 100L) / remoteSize);
+                    int percent = (remoteSize > 0)
+                            ? (int) ((written * 100L) / remoteSize)
+                            : -1;
                     if (percent != lastPercent) {
                         lastPercent = percent;
                         final long w = written;
