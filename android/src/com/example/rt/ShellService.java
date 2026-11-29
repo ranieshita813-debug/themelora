@@ -63,7 +63,7 @@ public class ShellService extends Service {
             // ShellServer can find it (provides curl/wget/tar/unzip without Termux).
             extractBusyboxFromAssets(this);
 
-            server = new ShellServer(token(this), getFilesDir(), PORT);
+            server = new ShellServer(this, token(this), getFilesDir(), PORT);
             server.start();
             running = true;
             // Write connection info to external storage so the setup script can read it via adb

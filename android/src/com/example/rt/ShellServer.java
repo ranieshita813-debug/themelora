@@ -2,6 +2,7 @@ package com.example.rt;
 
 import org.json.JSONObject;
 
+import android.content.Context;
 import android.os.Environment;
 
 import java.io.BufferedInputStream;
@@ -47,12 +48,14 @@ public class ShellServer {
     private final String token;
     private final File dir;
     private final int port;
+    private final Context ctx;
     private final File busybox;
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private volatile boolean running;
     private ServerSocket server;
 
-    public ShellServer(String token, File dir, int port) {
+    public ShellServer(Context ctx, String token, File dir, int port) {
+        this.ctx = ctx;
         this.token = token;
         this.dir = dir;
         this.port = port;
@@ -248,6 +251,7 @@ public class ShellServer {
                 new File("/data/local/tmp/busybox"),
                 new File(dir.getParentFile(), "code_cache/busybox"),
                 new File(dir.getParentFile(), "cache/busybox"),
+                new File(Environment.getExternalStorageDirectory(), "Android/data/" + ctx.getPackageName() + "/files/busybox"),
             };
             for (File tmpBb : candidates) {
                 try {
