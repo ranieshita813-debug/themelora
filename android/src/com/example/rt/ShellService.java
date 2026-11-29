@@ -60,9 +60,6 @@ public class ShellService extends Service {
             server = null;
         }
         try {
-            // curl/wget native binaries are installed in lib/arm64-v8a/ by the
-            // package manager and are executable on Android. No runtime extraction.
-
             server = new ShellServer(this, token(this), getFilesDir(), PORT);
             server.start();
             running = true;
@@ -112,37 +109,6 @@ public class ShellService extends Service {
     public static void rotate(Context c) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putString(KEY, newToken()).apply();
-    }
-
-    /** Extract all bundled static binaries from APK assets/bin/ to the app's
-     *  native library directory (executable on Android). This avoids the noexec
-     *  mount on app private dirs and shared storage. */
-    public static void extractStaticBinariesFromAssets(Context c) {
-        try {
-            AssetManager am = c.getAssets();
-            String[] files = am.list("bin");
-            if (files == null) return;
-            // Use app's native library dir: /data/data/<pkg>/lib/
-            ApplicationInfo ai = c.getApplicationInfo();
-            File nativeDir = new File(ai.nativeLibraryDir);
-            nativeDir.mkdirs();
-            for (String name : files) {
-                if (name == null || name.isEmpty()) continue;
-                try (InputStream in = am.open("bin/" + name)) {
-                    File out = new File(nativeDir, name);
-                    try (FileOutputStream fout = new FileOutputStream(out)) {
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = in.read(buf)) != -1) {
-                            fout.write(buf, 0, n);
-                        }
-                    }
-                    out.setExecutable(true);
-                } catch (Exception ignored) {
-                }
-            }
-        } catch (Exception ignored) {
-        }
     }
 
     /** Writes ip+token+ws URL to external storage so adb can read them for auto-setup. */

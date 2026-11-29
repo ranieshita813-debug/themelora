@@ -25,21 +25,21 @@ rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex" "$NATIVE_OUT" "$OUT/assets"
 
 # Bundle standalone curl and wget native binaries into the APK's native lib dir.
-# Files installed in lib/arm64-v8a/ ARE executable on Android (unlike assets/ or
-# app private dirs which are noexec at runtime).
+# Files must be named lib<NAME>.so so ShellServer.writeShellRc() creates shell
+# functions for them. Files in lib/arm64-v8a/ ARE executable on Android.
 mkdir -p "$OUT/native/lib/arm64-v8a"
 
 STATIC_BIN_DIR="$ROOT/static-bin"
 
-# Compile curl.c and wget.c directly into lib/arm64-v8a/ so they're executable
+# Compile curl.c and wget.c as libcurl.so / libwget.so into native lib dir
 for cmd in curl wget; do
   src="$STATIC_BIN_DIR/$cmd.c"
   if [ -f "$src" ]; then
-    echo "    Compiling $cmd into lib/arm64-v8a/ from static-bin/$cmd.c..."
+    echo "    Compiling lib${cmd}.so into lib/arm64-v8a/ from static-bin/$cmd.c..."
     aarch64-linux-android-clang -O2 \
-      -o "$OUT/native/lib/arm64-v8a/$cmd" "$src"
-    chmod +x "$OUT/native/lib/arm64-v8a/$cmd"
-    echo "    Bundled $cmd in native lib dir (executable on Android)"
+      -o "$OUT/native/lib/arm64-v8a/lib${cmd}.so" "$src"
+    chmod +x "$OUT/native/lib/arm64-v8a/lib${cmd}.so"
+    echo "    Bundled lib${cmd}.so in native lib dir (executable on Android)"
   else
     echo "    warn: $STATIC_BIN_DIR/$cmd.c not found"
   fi
