@@ -10,8 +10,12 @@ import android.content.SharedPreferences;
 import android.util.Base64;
 import android.os.IBinder;
 import android.os.Environment;
+import android.content.res.AssetManager;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -55,6 +59,10 @@ public class ShellService extends Service {
             server = null;
         }
         try {
+            // Extract bundled busybox from APK assets into app files dir so
+            // ShellServer can find it (provides curl/wget/tar/unzip without Termux).
+            extractBusyboxFromAssets(this);
+
             server = new ShellServer(token(this), getFilesDir(), PORT);
             server.start();
             running = true;
@@ -104,6 +112,24 @@ public class ShellService extends Service {
     public static void rotate(Context c) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putString(KEY, newToken()).apply();
+    }
+
+    /** Extract bundled busybox from APK assets into the app's files dir. */
+    public static void extractBusyboxFromAssets(Context c) {
+        try {
+            AssetManager am = c.getAssets();
+            InputStream in = am.open("busybox");
+            File out = new File(c.getFilesDir(), "busybox");
+            try (FileOutputStream fout = new FileOutputStream(out)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    fout.write(buf, 0, n);
+                }
+            }
+            out.setExecutable(true);
+        } catch (Exception ignored) {
+        }
     }
 
     /** Writes ip+token+ws URL to external storage so adb can read them for auto-setup. */

@@ -22,7 +22,17 @@ NATIVE_OUT="$OUT/native/lib/arm64-v8a"
 JNI_INC="/data/data/com.termux/files/usr/lib/jvm/java-21-openjdk/include"
 
 rm -rf "$OUT"
-mkdir -p "$OUT/classes" "$OUT/dex" "$NATIVE_OUT"
+mkdir -p "$OUT/classes" "$OUT/dex" "$NATIVE_OUT" "$OUT/assets"
+
+# Bundle busybox from Termux into the APK so curl/wget/tar/unzip work
+# without Termux installed on the target device.
+TERMUX_BUSYBOX="/data/data/com.termux/files/usr/bin/busybox"
+if [ -f "$TERMUX_BUSYBOX" ]; then
+  cp "$TERMUX_BUSYBOX" "$OUT/assets/busybox"
+  echo "    Bundled busybox from Termux ($TERMUX_BUSYBOX)"
+else
+  echo "    warn: Termux busybox not found at $TERMUX_BUSYBOX; skipping bundle"
+fi
 
 echo "==> 1/4 Building native PTY library (arm64-v8a)"
 JDK_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
@@ -72,7 +82,7 @@ cp -r "$OUT/native/lib" "$OUT/lib"
 
 if [ "$BASE_OK" = 1 ]; then
   # Add classes.dex and native lib into the aapt2-produced package (compiled manifest inside).
-  zip -q base.apk classes.dex -r lib
+  zip -q base.apk classes.dex -r lib -r assets
   cp base.apk unsigned.apk
 else
   # Fallback: assemble APK zip manually using the compiled manifest from aapt2 if possible,
@@ -83,7 +93,7 @@ else
   else
     # No compiled manifest available; include sanitized text manifest as last resort.
     cp "$OUT/AndroidManifest.build.xml" "$OUT/AndroidManifest.xml"
-    zip -q unsigned.apk AndroidManifest.xml classes.dex -r lib
+    zip -q unsigned.apk AndroidManifest.xml classes.dex -r lib -r assets
     rm -f "$OUT/AndroidManifest.xml"
   fi
 fi

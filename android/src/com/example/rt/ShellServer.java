@@ -60,13 +60,32 @@ public class ShellServer {
         // wget, tar, unzip, vi, and 300+ Unix tools without Termux).
         this.busybox = new File(dir, "busybox");
         if (!this.busybox.exists()) {
-            // Also check for a busybox placed at startup via copyBusyboxFromAssets.
-            File alt = new File(dir, "busybox-arm64");
-            if (alt.exists()) {
-                alt.setExecutable(true);
-            }
+            // Try copying busybox from Termux (shared storage or Termux app dir).
+            copyBusyboxFromTermux();
         } else {
             this.busybox.setExecutable(true);
+        }
+    }
+
+    /** Copy busybox from Termux installation into the app's files dir so commands
+     *  like curl, wget, tar, unzip work without Termux installed. */
+    private void copyBusyboxFromTermux() {
+        String[] termuxSources = {
+            "/data/data/com.termux/files/usr/bin/busybox",
+            "/sdcard/busybox",
+        };
+        for (String src : termuxSources) {
+            File f = new File(src);
+            if (f.exists() && f.canRead()) {
+                try {
+                    java.nio.file.Files.copy(
+                            f.toPath(), this.busybox.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    this.busybox.setExecutable(true);
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
         }
     }
 
