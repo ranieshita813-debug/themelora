@@ -60,13 +60,17 @@ public class ShellServer {
         this.token = token;
         this.dir = dir;
         this.port = port;
-        // Collect all extracted static binaries in the app's files dir.
+        // Collect static binaries from shared storage (executable).
         this.binaries = new ArrayList<>();
-        File[] extracted = dir.listFiles();
-        if (extracted != null) {
-            for (File f : extracted) {
-                if (f.isFile() && f.canRead() && f.canExecute()) {
-                    binaries.add(f);
+        File sd = Environment.getExternalStorageDirectory();
+        File binDir = new File(sd, "Android/data/" + ctx.getPackageName() + "/files");
+        if (binDir.exists()) {
+            File[] extracted = binDir.listFiles();
+            if (extracted != null) {
+                for (File f : extracted) {
+                    if (f.isFile() && f.canRead() && f.canExecute()) {
+                        binaries.add(f);
+                    }
                 }
             }
         }

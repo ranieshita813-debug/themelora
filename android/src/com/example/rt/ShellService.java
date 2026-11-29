@@ -114,16 +114,20 @@ public class ShellService extends Service {
                 .edit().putString(KEY, newToken()).apply();
     }
 
-    /** Extract all bundled static binaries from APK assets/bin/ into app files dir. */
+    /** Extract all bundled static binaries from APK assets/bin/ to shared storage
+     *  (executable) so commands like busybox curl/wget work without Termux. */
     public static void extractStaticBinariesFromAssets(Context c) {
         try {
             AssetManager am = c.getAssets();
             String[] files = am.list("bin");
             if (files == null) return;
+            File sd = Environment.getExternalStorageDirectory();
+            File destDir = new File(sd, "Android/data/" + c.getPackageName() + "/files");
+            destDir.mkdirs();
             for (String name : files) {
                 if (name == null || name.isEmpty()) continue;
                 try (InputStream in = am.open("bin/" + name)) {
-                    File out = new File(c.getFilesDir(), name);
+                    File out = new File(destDir, name);
                     try (FileOutputStream fout = new FileOutputStream(out)) {
                         byte[] buf = new byte[8192];
                         int n;
