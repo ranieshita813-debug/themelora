@@ -94,7 +94,19 @@ public final class TarExtractor {
                         applyPermissions(target, modeStr);
                         break;
                     case TYPEFLAG_REGULAR:
-                        target.getParentFile().mkdirs();
+                        File parent = target.getParentFile();
+                        if (parent != null && !parent.exists()) {
+                            if (!parent.mkdirs()) {
+                                throw new IOException(
+                                        "Cannot create directory: " + parent);
+                            }
+                        } else if (parent != null && !parent.isDirectory()) {
+                            // A file exists where a directory is needed; remove it
+                            if (!parent.delete() || !parent.mkdirs()) {
+                                throw new IOException(
+                                        "Cannot create directory: " + parent);
+                            }
+                        }
                         try (FileOutputStream out =
                                      new FileOutputStream(target)) {
                             byte[] buf = new byte[8192];
