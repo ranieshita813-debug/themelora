@@ -220,9 +220,7 @@ public class SetupActivity extends Activity {
         }
 
         final boolean[] ok = {false};
-        if (proot != null) {
-            ok[0] = ProbeRunner.runProbe(this, setupMgr.getRootfsDir(), proot);
-        }
+        ok[0] = ProbeRunner.runProbe(setupMgr.getRootfsDir(), proot);
 
         mainHandler.post(() -> {
             if (ok[0]) {
