@@ -4,19 +4,19 @@ package com.example.rt;
  * Constants for the remote rootfs setup.
  *
  * <p>The rootfs URL and SHA-256 must match an actual Ubuntu Base (or Debian)
- * arm64 tarball. Replace the placeholder values with real ones before
- * building for production.
+ * arm64 tarball. These values point to Ubuntu Base 24.04.5 arm64 from
+ * Canonical's CD image server.
  */
 public final class SetupConstants {
 
-    /** Ubuntu Base 24.04 arm64 rootfs tarball URL. */
+    /** Ubuntu Base 24.04.5 arm64 rootfs tarball URL. */
     public static final String ROOTFS_URL =
-            "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/"
-                    + "ubuntu-base-24.04-base-arm64.tar.gz";
+            "https://cdimage.ubuntu.com/ubuntu-base/releases/noble/release/"
+                    + "ubuntu-base-24.04.5-base-arm64.tar.gz";
 
-    /** Expected SHA-256 of the tarball. Replace with the real hash. */
+    /** Expected SHA-256 of the tarball. */
     public static final String ROOTFS_SHA256 =
-            "0000000000000000000000000000000000000000000000000000000000000000";
+            "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2";
 
     /** Expected rootfs version string. */
     public static final String ROOTFS_VERSION = "24.04";
