@@ -25,24 +25,47 @@ rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex" "$NATIVE_OUT" "$OUT/assets"
 
 # Bundle static binaries from android/static-bin/ into the APK assets.
-# These are extracted at runtime and provide curl/wget/tar/unzip/etc.
-# without Termux installed on the target device.
+# Compiles any .c sources found; copies pre-built binaries as-is.
 mkdir -p "$OUT/assets/bin"
 
-# 1) Bundle any user-provided static binaries from android/static-bin/
 STATIC_BIN_DIR="$ROOT/static-bin"
+
+# 1) Compile any .c sources in android/static-bin/
+if [ -d "$STATIC_BIN_DIR" ]; then
+  for f in "$STATIC_BIN_DIR"/*.c; do
+    [ -f "$f" ] || continue
+    base="$(basename "$f" .c)"
+    echo "    Compiling $base from static-bin/..."
+    aarch64-linux-android-clang -O2 \
+      -o "$OUT/assets/bin/$base" "$f"
+    chmod +x "$OUT/assets/bin/$base"
+    echo "    Bundled $base (compiled from static-bin/)"
+  done
+fi
+
+# 2) Bundle any pre-built binaries (non-.c files) from android/static-bin/
 if [ -d "$STATIC_BIN_DIR" ]; then
   for f in "$STATIC_BIN_DIR"/*; do
     [ -f "$f" ] || continue
+    case "$f" in
+      *.c) continue ;;
+    esac
     cp "$f" "$OUT/assets/bin/"
     chmod +x "$OUT/assets/bin/$(basename "$f")"
     echo "    Bundled static binary: $(basename "$f")"
   done
-else
-  echo "    No static-bin/ directory found (create android/static-bin/ for custom binaries)"
 fi
 
-# 2) Bundle busybox from Termux as fallback for curl/wget/tar/unzip
+# 3) Compile minitool.c as default if nothing else was provided
+if [ ! -f "$OUT/assets/bin/minitool" ]; then
+  echo "    Compiling minitool.c (download/echo/cat native binary)..."
+  aarch64-linux-android-clang -static -O2 \
+    -o "$OUT/assets/bin/minitool" "$ROOT/static-bin/minitool.c"
+  chmod +x "$OUT/assets/bin/minitool"
+  echo "    Bundled minitool (download/echo/cat)"
+fi
+
+# Bundle busybox from Termux as fallback for curl/wget/tar/unzip
 TERMUX_BUSYBOX="/data/data/com.termux/files/usr/bin/busybox"
 if [ -f "$TERMUX_BUSYBOX" ]; then
   cp "$TERMUX_BUSYBOX" "$OUT/assets/bin/busybox"
