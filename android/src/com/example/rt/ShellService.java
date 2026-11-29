@@ -60,9 +60,8 @@ public class ShellService extends Service {
             server = null;
         }
         try {
-            // Extract bundled static binaries from APK assets into app files dir so
-            // ShellServer can find them (provides curl/wget/tar/unzip without Termux).
-            extractStaticBinariesFromAssets(this);
+            // curl/wget native binaries are installed in lib/arm64-v8a/ by the
+            // package manager and are executable on Android. No runtime extraction.
 
             server = new ShellServer(this, token(this), getFilesDir(), PORT);
             server.start();
