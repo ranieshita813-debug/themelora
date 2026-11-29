@@ -239,7 +239,7 @@ public class ShellServer {
 
         // Prepend busybox if available so commands like curl, wget, tar, unzip, vi
         // work without Termux installed. The app's files dir is mounted noexec on
-        // Android, so run busybox from /data/local/tmp/ if needed.
+        // Android, so copy busybox to /data/local/tmp/ for execution if possible.
         String busyboxPrefix = "";
         File bb = busybox;
         if (bb != null && bb.exists() && bb.canRead()) {
@@ -250,6 +250,8 @@ public class ShellServer {
                             java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                     tmpBb.setExecutable(true);
                 } catch (Exception ignored) {
+                    // /data/local/tmp not writable by this app; user must copy manually.
+                    busyboxPrefix = bb.getAbsolutePath() + " -- "; // will fail with permission denied
                 }
             }
             if (tmpBb.exists() && tmpBb.canExecute()) {
