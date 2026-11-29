@@ -13,6 +13,7 @@ from malora import controlpanel, toolchain, ui
 from malora.analysis import describe
 from malora.constants import normalize_arch
 from malora.errors import MaloraError
+from malora.wsclient import WebSocketError, run_cmd, run_shell
 from malora.parsing import (
     FORMATS,
     auto_detect_format,
@@ -98,6 +99,8 @@ def cmd_help(session: Session, arg: str) -> None:
             ("/run [file]", "run a local ELF (host arch, 10 s limit)"),
             ("/doctor", "check the toolchain"),
             ("/cp", "serve a read-only web control panel URL"),
+            ("/cmd <url> --token <t> <command>", "run a command on the remote shell server"),
+            ("/ws <url> --token <t>", "open an interactive WebSocket shell"),
             ("/clear", "clear the screen"),
             ("/exit", "quit"),
             ("", ""),
@@ -339,6 +342,103 @@ def cmd_cp(session: Session, arg: str) -> None:
     url = controlpanel.serve(session)
     ui.action("Control panel", "accent")
     ui.result([f"URL: {url}", "Open it in your browser (read-only status)."])
+
+
+@command("/cmd")
+def cmd_cmd(session: Session, arg: str) -> None:
+    """Run a command on the remote shell server via HTTP.
+
+    Usage::
+
+        /cmd ws://PHONE_IP:8080/shell --token <token> <command>
+
+    Mirrors the browser client in android/web/index.html: authenticates with an
+    auth frame as the first frame, then relays keystrokes to the server until
+    Ctrl-D.
+
+    The server runs the command via /system/bin/sh -c (no PTY, non-interactive)
+    and returns the exit code on the first line followed by the command output.
+    """
+    import shlex
+
+    parts = shlex.split(arg)
+    url = ""
+    token = ""
+    cmd = []
+    i = 0
+    while i < len(parts):
+        if parts[i] == "--token" and i + 1 < len(parts):
+            token = parts[i + 1]
+            i += 2
+        else:
+            # Everything after --token (or positional remainder) is the command.
+            if not url:
+                url = parts[i]
+            else:
+                cmd.append(parts[i])
+            i += 1
+    if not url:
+        raise MaloraError("usage: /cmd <url> --token <token> <command>")
+    if not token:
+        raise MaloraError("a --token is required to authenticate to the remote shell")
+    if not cmd:
+        raise MaloraError("no command given; usage: /cmd <url> --token <token> <command>")
+    command = " ".join(cmd)
+    ui.action("Remote command", "accent")
+    ui.result([f"URL: {url}", f"Command: {command}"])
+    try:
+        code, output = run_cmd(url, token=token, cmd=command)
+    except WebSocketError as exc:
+        ui.error(str(exc))
+        return
+    if output:
+        ui.result(output.splitlines() if output else [])
+    ui.info(f"exit code: {code}")
+
+
+@command("/ws")
+def cmd_ws(session: Session, arg: str) -> None:
+    """Open an interactive shell over WebSocket.
+
+    Usage::
+
+        /ws ws://PHONE_IP:8080/shell --token <token>
+
+    Mirrors the browser client in android/web/index.html: authenticates with an
+    auth frame as the first message, then relays keystrokes to the server until
+    Ctrl-D.
+    """
+    import shlex
+
+    parts = shlex.split(arg)
+    url = ""
+    token = ""
+    rows = 24
+    cols = 80
+    i = 0
+    while i < len(parts):
+        if parts[i] == "--token" and i + 1 < len(parts):
+            token = parts[i + 1]
+            i += 2
+        elif parts[i] == "--rows" and i + 1 < len(parts):
+            rows = int(parts[i + 1])
+            i += 2
+        elif parts[i] == "--cols" and i + 1 < len(parts):
+            cols = int(parts[i + 1])
+            i += 2
+        else:
+            url = parts[i]
+            i += 1
+    if not url:
+        raise MaloraError("usage: /ws <url> --token <token> [--rows N] [--cols N]")
+    if not token:
+        raise MaloraError("a --token is required to authenticate to the WebSocket shell")
+    ui.action("WebSocket shell", "accent")
+    ui.result([f"URL: {url}", "Ctrl-D to exit."])
+    try:
+        run_shell(url, token=token, rows=rows, cols=cols)
+    except WebSocketError as exc:
+        ui.error(str(exc))
 
 
 @command("/exit", "/quit", "/q")

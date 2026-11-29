@@ -3,14 +3,17 @@ package com.example.rt;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.File;
+import java.io.PrintWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
@@ -22,18 +25,20 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
  * Small HTTP + WebSocket server with no external libraries.
  *
  *   ws://host:PORT/shell           WebSocket shell (first text frame must be {"type":"auth","token":...})
+ *   GET /cmd?token=...&cmd=...     run a command via /system/bin/sh -c, returns exit code + output
  *   GET /files?token=...           list of images in the app folder
  *   GET /files/NAME?token=...      one image
  */
 public class ShellServer {
 
-    private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B13";
     private static final Pattern NAME = Pattern.compile("^[A-Za-z0-9._-]+$");
     private static final List<String> IMAGE_EXT = Arrays.asList("jpg", "jpeg", "png", "gif", "webp");
 
@@ -124,7 +129,17 @@ public class ShellServer {
                 send(out, 401, "text/plain", "unauthorized");
                 return;
             }
-            if ("/files".equals(path)) {
+            if ("/cmd".equals(path)) {
+                String tok = queryParam(query, "token");
+                String cmd = queryParam(query, "cmd");
+                if (cmd == null || cmd.isEmpty()) {
+                    serveCmdUi(out, tok);
+                } else {
+                    runCommand(out, tok, cmd);
+                }
+            } else if ("/ui".equals(path)) {
+                serveUi(out, queryParam(query, "token"));
+            } else if ("/files".equals(path)) {
                 listFiles(out, queryParam(query, "token"));
             } else if (path.startsWith("/files/")) {
                 serveFile(out, path.substring("/files/".length()));
@@ -150,20 +165,263 @@ public class ShellServer {
         StringBuilder html = new StringBuilder(
                 "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>" +
                 "<title>Files</title><body style='background:#111;color:#eee;font-family:sans-serif'>" +
-                "<h3>Images</h3><ul>");
+                "<h3>Files</h3><ul>");
         File[] files = dir.listFiles();
         if (files != null) {
             Arrays.sort(files);
             for (File f : files) {
-                if (isImage(f)) {
+                if (f.isFile()) {
                     html.append("<li><a style='color:#8cf' href='/files/").append(f.getName())
                             .append("?token=").append(tok).append("'>")
-                            .append(f.getName()).append("</a></li>");
+                            .append(f.getName()).append("</a> (").append(f.length()).append(" bytes)</li>");
                 }
             }
         }
         html.append("</ul></body>");
         send(out, 200, "text/html; charset=utf-8", html.toString());
+    }
+
+    private void runCommand(OutputStream out, String tok, String cmd) throws IOException {
+        if (!authOk(tok)) {
+            send(out, 401, "text/plain", "unauthorized");
+            return;
+        }
+        if (cmd == null || cmd.isEmpty()) {
+            send(out, 400, "text/plain", "missing cmd");
+            return;
+        }
+
+        // Merge stderr into stdout so diagnostics (e.g. "not found") reach the client
+        // instead of being silently dropped.
+        String fullCmd = cmd + " 2>&1";
+
+        // Broad PATH so common binaries (ls, sh, busybox, magisk tools, etc.) resolve
+        // without the user typing absolute paths.
+        String[] envp = {
+                "PATH=/system/bin:/system/xbin:/vendor/bin:/system/sbin:/data/local/bin:/data/local/tmp:/bin:/usr/bin",
+                "HOME=" + dir.getAbsolutePath(),
+                "TERM=xterm-256color",
+        };
+
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int code;
+        try {
+            Process p = Runtime.getRuntime().exec(
+                    new String[] { "/system/bin/sh", "-c", fullCmd },
+                    envp,
+                    dir);
+            final ByteArrayOutputStream finalBuf = buf;
+            Thread drain = new Thread(() -> {
+                try (InputStream in = p.getInputStream()) {
+                    in.transferTo(finalBuf);
+                } catch (IOException ignored) {
+                }
+            });
+            drain.setDaemon(true);
+            drain.start();
+
+            boolean finished = p.waitFor(30, TimeUnit.SECONDS);
+            if (!finished) {
+                p.destroyForcibly();
+                try {
+                    p.waitFor(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+                send(out, 504, "text/plain", "command timed out after 30s");
+                return;
+            }
+            try {
+                drain.join(1_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            code = p.exitValue();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            send(out, 500, "text/plain", "interrupted");
+            return;
+        } catch (IOException e) {
+            send(out, 500, "text/plain", "command failed to start: " + e.getMessage());
+            return;
+        }
+
+        // Convention: first line is the exit code, remainder is combined stdout+stderr.
+        String body = code + "\n" + buf.toString(StandardCharsets.UTF_8);
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        String head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n" +
+                "Content-Length: " + b.length + "\r\nConnection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.US_ASCII));
+        out.write(b);
+        out.flush();
+    }
+
+    private void serveUi(OutputStream out, String tok) throws IOException {
+        if (!authOk(tok)) {
+            send(out, 401, "text/plain", "unauthorized");
+            return;
+        }
+        String page = UI_PAGE.replace("{{TOKEN}}", tok);
+        byte[] b = page.getBytes(StandardCharsets.UTF_8);
+        String head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                "Content-Length: " + b.length + "\r\nConnection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.US_ASCII));
+        out.write(b);
+        out.flush();
+    }
+
+    // Terminal UI served at /ui?token=... — connects via WebSocket to /shell on the same host.
+    private static final String UI_PAGE =
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
+            "<title>Terminal — remote-shell</title>" +
+            "<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>" +
+            "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Ubuntu+Mono:wght@400;700&family=Ubuntu:wght@400;500;700&display=swap\">" +
+            "<link rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css\">" +
+            "<script src=\"https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js\"></script>" +
+            "<script src=\"https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js\"></script>" +
+            "<style>" +
+            "* { box-sizing: border-box; } html, body { margin: 0; height: 100%; background: #300a24; color: #eeeeec; overflow: hidden; font-family: \"Ubuntu\", system-ui, sans-serif; display: flex; flex-direction: column; }" +
+            "#headerbar { flex: 0 0 auto; height: 40px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 0 8px; background: #3c3b37; border-bottom: 1px solid #242320; user-select: none; }" +
+            ".hb-side { display: flex; align-items: center; gap: 6px; } .hb-side.right { justify-content: flex-end; }" +
+            ".title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; min-width: 0; max-width: 60vw; }" +
+            ".title .host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .title .sub { color: #b4b2aa; font-weight: 400; white-space: nowrap; }" +
+            ".title .dot { width: 8px; height: 8px; border-radius: 50%; background: #b4b2aa; flex: 0 0 auto; }" +
+            ".title .dot[data-s=\"connected\"] { background: #8ae234; } .title .dot[data-s=\"connecting\"] { background: #fce94f; animation: blink 1.2s steps(2, start) infinite; } .title .dot[data-s=\"closed\"] { background: #ef2929; }" +
+            "@keyframes blink { to { opacity: 0.25; } }" +
+            ".btn { font: 500 13px/1 \"Ubuntu\", system-ui, sans-serif; color: #eeeeec; background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 7px 12px; cursor: pointer; } .btn:hover { background: #4d4c47; } .btn:disabled { color: #7c7b75; cursor: default; }" +
+            ".btn.primary { background: #4e9a06; border-color: #3b7504; } .btn.primary:hover { background: #5cb008; } .btn.primary:disabled { background: #3c3b37; border-color: transparent; }" +
+            ".wc { width: 26px; height: 26px; border-radius: 50%; border: 1px solid #1a1a18; background: #55544e; color: #eeeeec; font: 700 12px/1 \"Ubuntu\", system-ui, sans-serif; padding: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; } .wc:hover { background: #66655e; } .wc.close:hover { background: #c01c28; }" +
+            "#screen { flex: 1; min-height: 0; padding: 6px 8px 4px 10px; } #term { width: 100%; height: 100%; }" +
+            ".xterm .xterm-viewport::-webkit-scrollbar { width: 10px; } .xterm .xterm-viewport::-webkit-scrollbar-track { background: transparent; }" +
+            ".xterm .xterm-viewport::-webkit-scrollbar-thumb { background: #5b4658; border-radius: 5px; }" +
+            ".panel { position: absolute; top: 10px; left: 10px; right: 10px; max-width: 420px; background: #1a1a18; border: 1px solid #333; border-radius: 8px; padding: 12px; z-index: 10; }" +
+            ".panel h2 { margin: 0 0 8px; font-size: 13px; color: #8ae234; } .panel p { margin: 0 0 10px; font-size: 12px; color: #b4b2aa; }" +
+            ".panel input { width: 100%; padding: 6px 8px; margin-bottom: 6px; background: #0b0c0c; border: 1px solid #333; color: #eee; border-radius: 4px; font-family: inherit; font-size: 12px; box-sizing: border-box; }" +
+            ".panel .row { display: flex; gap: 6px; margin-bottom: 6px; } .panel .btn { flex: 1; }" +
+            ".panel .mono { font-family: \"Ubuntu Mono\", monospace; font-size: 11px; word-break: break-all; }" +
+            "</style></head><body>" +
+            "<div class=\"panel\">" +
+            "<h2>Remote Terminal</h2>" +
+            "<p id=\"wsurl\" class=\"mono\"></p>" +
+            "<p>Token (already in URL): <span class=\"mono\">{{TOKEN}}</span></p>" +
+            "<div class=\"row\"><button class=\"btn primary\" id=\"btnConnect\">Connect</button><button class=\"btn\" id=\"btnDisconnect\" disabled>Disconnect</button></div>" +
+            "<div id=\"status\" style=\"font-size:11px;color:#b4b2aa;margin-top:6px;\">· not connected</div>" +
+            "</div>" +
+            "<div id=\"screen\"><div id=\"term\"></div></div>" +
+            "<script>" +
+            "const DEFAULT_PATH = window.location.pathname === \"/ui\" ? \"/shell\" : window.location.pathname;" +
+            "const PROTO = location.protocol === \"https:\" ? \"wss\" : \"ws\";" +
+            "const WS_URL = PROTO + \"://\" + location.host + DEFAULT_PATH.replace(\"/ui\", \"/shell\");" +
+            "document.getElementById('wsurl').textContent = WS_URL;" +
+            "const term = new Terminal({cursorBlink: true, cursorStyle: 'block', fontFamily: '\"Ubuntu Mono\", \"DejaVu Sans Mono\", ui-monospace, monospace', fontSize: 14, lineHeight: 1.15, scrollback: 10000, convertEol: true, allowProposedApi: true, theme: {background: '#300a24', foreground: '#eeeeec', cursor: '#eeeeec', cursorAccent: '#300a24', selectionBackground: '#5e3c58', selectionForeground: '#eeeeec', black: '#2e3436', red: '#cc0000', green: '#4e9a06', yellow: '#c4a000', blue: '#3465a4', magenta: '#75507b', cyan: '#06989a', white: '#d3d7cf', brightBlack: '#555753', brightRed: '#ef2929', brightGreen: '#8ae234', brightYellow: '#fce94f', brightBlue: '#729fcf', brightMagenta: '#ad7fa8', brightCyan: '#34e2e2', brightWhite: '#eeeeec'}};" +
+            "const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(document.getElementById('term'));" +
+            "const fitNow = () => { try { fit.fit(); } catch (_) {} };" +
+            "let ws = null, mode = 'idle', line = '', ctrlArmed = false;" +
+            "const dot = document.querySelector('.title .dot'), host = document.querySelector('.title .host'), sub = document.querySelector('.title .sub');" +
+            "const btnConnect = document.getElementById('btnConnect'), btnDisconnect = document.getElementById('btnDisconnect');" +
+            "function setState(s) { dot.dataset.s = s; sub.textContent = '· ' + {idle:'not connected', connecting:'connecting…', connected:'connected', closed:'disconnected'}[s]; btnConnect.disabled = s === 'connecting' || s === 'connected'; btnDisconnect.disabled = s !== 'connecting' && s !== 'connected'; document.title = ({idle:'Terminal', connecting:'Connecting…', connected:'Connected', closed:'Disconnected'}[s]) + ' — remote-shell'; }" +
+            "function connect() { if (ws) { try { ws.close(1000, 'replaced'); } catch (_) {} ws = null; } mode = 'connecting'; setState('connecting'); const sock = new WebSocket(WS_URL); sock.binaryType = 'arraybuffer'; ws = sock; sock.onopen = () => { if (ws !== sock) return; mode = 'connected'; setState('connected'); term.focus(); sock.send(JSON.stringify({type: 'auth', token: '{{TOKEN}}'})); sock.send(JSON.stringify({type: 'resize', rows: term.rows, cols: term.cols})); }; sock.onmessage = (e) => { if (ws !== sock) return; if (typeof e.data === 'string') term.write(e.data); else if (e.data instanceof ArrayBuffer) term.write(new Uint8Array(e.data)); else if (e.data instanceof Blob) { e.data.text().then(t => term.write(t)); } }; sock.onerror = () => { if (ws !== sock) return; term.write('\\r\\n\\x1b[31merror:\\x1b[0m connection error\\r\\n'); mode = 'closed'; setState('closed'); }; sock.onclose = (e) => { if (ws !== sock) return; ws = null; mode = 'closed'; setState('closed'); term.write('\\r\\nsession closed · code ' + e.code + '\\r\\npress Enter to reconnect\\r\\n'); }; }" +
+            "function disconnect() { const s = ws; ws = null; if (s) { try { s.close(1000, 'user'); } catch (_) {} } mode = 'closed'; setState('closed'); }" +
+            "function send(str) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(str)); }" +
+            "function applyCtrl(data) { if (!ctrlArmed) return data; ctrlArmed = false; if (data.length === 1) { const c = data.charCodeAt(0); if (c >= 0x40 && c <= 0x7f) return String.fromCharCode(c & 0x1f); } return data; }" +
+            "function handleInput(raw) { const data = applyCtrl(raw); if (mode === 'live') { term.write(data); if (ws && ws.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(data)); else { term.write('\\r\\n\\x1b[31merror:\\x1b[0m socket not open — press Enter to reconnect\\r\\n'); mode = 'closed'; setState('closed'); } return; } if (mode === 'connecting') { if (data === '\\x03') disconnect('connection cancelled'); return; } if (mode === 'closed') { if (data.includes('\\r')) connect(); return; } if (data.length > 1 && data[0] === '\\x1b') return; for (const ch of data) { if (ch === '\\r' || ch === '\\n') { /* submit handled by connect, not needed here */ } else if (ch === '\\x7f' || ch === '\\b') { if (line.length) { line = line.slice(0, -1); term.write('\\b \\b'); } } else if (ch === '\\x03') { term.write('^C'); } else if (ch < ' ') { continue; } else { line += ch; term.write(ch); } } }" +
+            "term.onData(handleInput);" +
+            "term.attachCustomKeyEventHandler((ev) => { if (ev.type !== 'keydown') return true; if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyC') { const sel = term.getSelection(); if (sel && navigator.clipboard) navigator.clipboard.writeText(sel).catch(() => {}); ev.preventDefault(); return false; } if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyV') { ev.preventDefault(); if (navigator.clipboard) { navigator.clipboard.readText().then(t => { if (t) handleInput(t.replace(/\\r?\\n/g, '\\r')); }).catch(() => {}); } return false; } return true; });" +
+            "document.getElementById('btnConnect').addEventListener('click', () => { connect(); term.focus(); });" +
+            "document.getElementById('btnDisconnect').addEventListener('click', () => { disconnect(); });" +
+            "document.getElementById('btnClear')?.addEventListener?.('click', () => { term.clear(); term.focus(); });" +
+            "term.onResize(({rows, cols}) => { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'resize', rows, cols})); });" +
+            "new ResizeObserver(() => requestAnimationFrame(fitNow)).observe(document.getElementById('screen')); window.addEventListener('resize', () => requestAnimationFrame(fitNow));" +
+            "document.getElementById('screen').addEventListener('click', () => term.focus()); document.addEventListener('click', () => term.focus()); window.addEventListener('focus', () => term.focus());" +
+            "fitNow(); setState('idle'); term.write('\\x1b[1mTerminal\\x1b[0m — remote-shell\\r\\n'); term.write('\\x1b[2mConnect to ' + WS_URL + '\\r\\n'); term.focus();" +
+            "</script></body></html>";
+
+    // Command UI served at /cmd?token=... — runs a command via /cmd HTTP and shows exit code + output.
+    private static final String CMD_PAGE =
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">" +
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
+            "<title>Run command — remote-shell</title>" +
+            "<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>" +
+            "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Ubuntu+Mono:wght@400;700&family=Ubuntu:wght@400;500;700&display=swap\">" +
+            "<style>" +
+            "* { box-sizing: border-box; } html, body { margin: 0; height: 100%; background: #300a24; color: #eeeeec; overflow: hidden; font-family: \"Ubuntu\", system-ui, sans-serif; display: flex; flex-direction: column; }" +
+            "#headerbar { flex: 0 0 auto; height: 40px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: 0 8px; background: #3c3b37; border-bottom: 1px solid #242320; user-select: none; }" +
+            ".hb-side { display: flex; align-items: center; gap: 6px; } .hb-side.right { justify-content: flex-end; }" +
+            ".title { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; min-width: 0; max-width: 60vw; }" +
+            ".title .host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .title .sub { color: #b4b2aa; font-weight: 400; white-space: nowrap; }" +
+            ".title .dot { width: 8px; height: 8px; border-radius: 50%; background: #b4b2aa; flex: 0 0 auto; }" +
+            ".title .dot[data-s=\"connected\"] { background: #8ae234; }" +
+            ".btn { font: 500 13px/1 \"Ubuntu\", system-ui, sans-serif; color: #eeeeec; background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 7px 12px; cursor: pointer; } .btn:hover { background: #4d4c47; } .btn:disabled { color: #7c7b75; cursor: default; }" +
+            ".btn.primary { background: #4e9a06; border-color: #3b7504; } .btn.primary:hover { background: #5cb008; } .btn.primary:disabled { background: #3c3b37; border-color: transparent; }" +
+            "#screen { flex: 1; min-height: 0; padding: 12px; overflow: auto; }" +
+            ".panel { background: #1a1a18; border: 1px solid #333; border-radius: 8px; padding: 12px; margin-bottom: 10px; }" +
+            ".panel h2 { margin: 0 0 8px; font-size: 13px; color: #8ae234; } .panel p { margin: 0 0 10px; font-size: 12px; color: #b4b2aa; }" +
+            ".panel input { width: 100%; padding: 6px 8px; margin-bottom: 6px; background: #0b0c0c; border: 1px solid #333; color: #eee; border-radius: 4px; font-family: inherit; font-size: 12px; box-sizing: border-box; }" +
+            ".panel .row { display: flex; gap: 6px; margin-bottom: 6px; } .panel .btn { flex: 1; }" +
+            ".panel .mono { font-family: \"Ubuntu Mono\", monospace; font-size: 11px; word-break: break-all; white-space: pre-wrap; }" +
+            "#output { background: #0b0c0c; border: 1px solid #333; border-radius: 4px; padding: 10px; font-family: \"Ubuntu Mono\", monospace; font-size: 11px; white-space: pre-wrap; color: #8ae234; max-height: 60vh; overflow: auto; }" +
+            ".err { color: #ef2929; } .ok { color: #8ae234; } .exit { color: #fce94f; margin-top: 6px; font-size: 11px; }" +
+            "</style></head><body>" +
+            "<header id=\"headerbar\">" +
+            "<div class=\"hb-side\"><button class=\"btn primary\" id=\"btnBack\">Back</button><button class=\"btn\" id=\"btnClear\">Clear</button></div>" +
+            "<div class=\"title\"><span class=\"dot\" id=\"dot\" data-s=\"connected\"></span><span class=\"host\" id=\"host\">Run command</span><span class=\"sub\" id=\"sub\">· remote-shell</span></div>" +
+            "<div class=\"hb-side right\"></div>" +
+            "</header>" +
+            "<div id=\"screen\">" +
+            "<div class=\"panel\">" +
+            "<h2>Run command</h2>" +
+            "<p>Token (already in URL): <span class=\"mono\" id=\"tok\">...</span></p>" +
+            "<input type=\"text\" id=\"cmdInput\" placeholder=\"e.g. ls -la /sdcard\" />" +
+            "<div class=\"row\"><button class=\"btn primary\" id=\"btnRun\">Run</button><button class=\"btn\" id=\"btnStop\">Stop</button></div>" +
+            "</div>" +
+            "<div id=\"output\"></div>" +
+            "</div>" +
+            "<script>" +
+            "const qs = new URLSearchParams(location.search);" +
+            "const token = qs.get('token') || '';" +
+            "document.getElementById('tok').textContent = token;" +
+            "const host = location.host;" +
+            "const output = document.getElementById('output');" +
+            "function log(html) { output.insertAdjacentHTML('beforeend', html + '\\n'); output.scrollTop = output.scrollHeight; }" +
+            "function clearOut() { output.textContent = ''; }" +
+            "async function run() {" +
+            "  const cmd = document.getElementById('cmdInput').value.trim();" +
+            "  if (!cmd) return;" +
+            "  log('<span class=\"err\">> ' + escapeHtml(cmd) + '</span>');" +
+            "  const url = 'http://' + host + '/cmd?token=' + encodeURIComponent(token) + '&cmd=' + encodeURIComponent(cmd);" +
+            "  try {" +
+            "    const resp = await fetch(url);" +
+            "    const text = await resp.text();" +
+            "    const nl = text.indexOf('\\n');" +
+            "    const code = nl >= 0 ? text.slice(0, nl) : '?';" +
+            "    const body = nl >= 0 ? text.slice(nl + 1) : text;" +
+            "    if (body) log(escapeHtml(body));" +
+            "    log('<span class=\"exit\">exit code: ' + code + '</span>');" +
+            "  } catch (e) {" +
+            "    log('<span class=\"err\">error: ' + escapeHtml(String(e)) + '</span>');" +
+            "  }" +
+            "}" +
+            "function escapeHtml(s) { return s.replace(/[&<>'\\\"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;',\"'\":\"&#39;','\\\"':'&quot;'}[c])); }" +
+            "document.getElementById('btnRun').addEventListener('click', () => { run(); });" +
+            "document.getElementById('cmdInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });" +
+            "document.getElementById('btnClear').addEventListener('click', () => { clearOut(); });" +
+            "document.getElementById('btnBack').addEventListener('click', () => { history.back(); });" +
+            "document.getElementById('btnStop').addEventListener('click', () => { log('<span class=\"err\">stopped (server-side 30s timeout applies)</span>'); });" +
+            "</script></body></html>";
+
+    private void serveCmdUi(OutputStream out, String tok) throws IOException {
+        if (!authOk(tok)) {
+            send(out, 401, "text/plain", "unauthorized");
+            return;
+        }
+        String page = CMD_PAGE.replace("{{TOKEN}}", tok);
+        byte[] b = page.getBytes(StandardCharsets.UTF_8);
+        String head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                "Content-Length: " + b.length + "\r\nConnection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.US_ASCII));
+        out.write(b);
+        out.flush();
     }
 
     private void serveFile(OutputStream out, String name) throws IOException {
@@ -235,7 +493,11 @@ public class ShellServer {
         for (String kv : query.split("&")) {
             int eq = kv.indexOf('=');
             if (eq > 0 && kv.substring(0, eq).equals(key)) {
-                return kv.substring(eq + 1);
+                try {
+                    return URLDecoder.decode(kv.substring(eq + 1), StandardCharsets.UTF_8);
+                } catch (Exception e) {
+                    return kv.substring(eq + 1);
+                }
             }
         }
         return null;
@@ -269,17 +531,25 @@ public class ShellServer {
         }
         s.setSoTimeout(0);
 
-        ProcessBuilder pb = new ProcessBuilder("/system/bin/sh", "-i")
-                .directory(dir)
-                .redirectErrorStream(true);
-        pb.environment().put("HOME", dir.getAbsolutePath());
-        pb.environment().put("TERM", "dumb");
-        pb.environment().put("PATH", "/system/bin:/system/xbin");
-        Process p = pb.start();
+        // Give the shell a real controlling terminal (PTY). Without this the
+        // shell runs tty-less, prints "can't find tty fd", and there is no
+        // interactive input over the WebSocket.
+        String[] envp = {
+                "HOME=" + dir.getAbsolutePath(),
+                "TERM=xterm-256color",
+                "PATH=/system/bin:/system/xbin",
+        };
+        final PtyHelper shell;
+        try {
+            shell = PtyHelper.start(dir.getAbsolutePath(), envp);
+        } catch (IOException e) {
+            writeFrame(out, 8, closePayload(1011));
+            return;
+        }
 
         // Shell output -> WebSocket binary frames
         Thread pump = new Thread(() -> {
-            try (InputStream pin = p.getInputStream()) {
+            try (InputStream pin = shell.getInputStream()) {
                 byte[] buf = new byte[4096];
                 int n;
                 while ((n = pin.read(buf)) != -1) {
@@ -307,14 +577,24 @@ public class ShellServer {
                     }
                 } else if (f.opcode == 2) {
                     // Keystrokes -> shell stdin
-                    OutputStream stdin = p.getOutputStream();
+                    OutputStream stdin = shell.getOutputStream();
                     stdin.write(f.payload);
                     stdin.flush();
+                } else if (f.opcode == 1) {
+                    // Text frames after auth: handle {"type":"resize","rows":N,"cols":N}
+                    try {
+                        org.json.JSONObject o = new org.json.JSONObject(new String(f.payload, StandardCharsets.UTF_8));
+                        if ("resize".equals(o.optString("type"))) {
+                            int rows = o.optInt("rows", 24);
+                            int cols = o.optInt("cols", 80);
+                            shell.setWinsize(rows, cols);
+                        }
+                    } catch (Exception ignored) {
+                    }
                 }
-                // Text frames after auth (for example resize) are accepted but ignored: no PTY here.
             }
         } finally {
-            p.destroy();
+            if (shell != null) shell.destroy();
             s.close();
         }
     }

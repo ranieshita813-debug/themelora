@@ -50,6 +50,7 @@ except Exception:  # pragma: no cover - rich optional
 from malora import controlpanel, ui
 from malora._version import __version__
 from malora.build import build_elf
+from malora.wsclient import WebSocketError, run_cmd, run_shell
 from malora.constants import (
     DEFAULT_BADCHARS,
     DEFAULT_BASE,
@@ -151,6 +152,14 @@ def _add_build_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--run", action="store_true", help="run the ELF after building")
 
 
+def _add_remote_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("url", help="WebSocket URL, e.g. ws://PHONE_IP:8080/shell")
+    parser.add_argument(
+        "--token",
+        help="auth token sent as the first frame (required unless saved in config)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=APP_NAME,
@@ -189,6 +198,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub.add_parser(
         "cp", help="serve the read-only web control panel", formatter_class=RichHelpFormatter
+    )
+    ws_cmd = sub.add_parser(
+        "ws",
+        help="open an interactive shell over WebSocket",
+        formatter_class=RichHelpFormatter,
+        description="Open an interactive terminal session over WebSocket (matches android/web/index.html).",
+    )
+    _add_remote_args(ws_cmd)
+    ws_cmd.add_argument(
+        "--rows", type=int, default=24, help="terminal rows reported to the server (default: 24)"
+    )
+    ws_cmd.add_argument(
+        "--cols", type=int, default=80, help="terminal columns reported to the server (default: 80)"
+    )
+    ws_cmd.add_argument(
+        "--cmd",
+        metavar="COMMAND",
+        help="run a single command on the remote shell server via HTTP instead of opening an interactive shell",
     )
     sub.add_parser(
         "config", help="show or edit configuration", formatter_class=RichHelpFormatter
@@ -357,6 +384,37 @@ def _cmd_config(args: argparse.Namespace, console: Console) -> int:
     return 0
 
 
+def _cmd_ws(args: argparse.Namespace, console: Console) -> int:
+    token = args.token
+    if not token:
+        console.print(
+            "[red]error:[/red] --token is required to authenticate to the WebSocket shell"
+        )
+        return 1
+    if args.cmd:
+        ui.action("Remote command", "accent")
+        ui.result([f"URL: {args.url}", f"Command: {args.cmd}"])
+        try:
+            code, output = run_cmd(args.url, token=token, cmd=args.cmd)
+        except WebSocketError as exc:
+            ui.error(str(exc))
+            return 1
+        if output:
+            ui.result(output.splitlines())
+        ui.info(f"exit code: {code}")
+        return 0
+
+    ui.action("WebSocket shell", "accent")
+    ui.result([f"URL: {args.url}", "Ctrl-D to exit."])
+    try:
+        run_shell(args.url, token=token, rows=args.rows, cols=args.cols)
+    except WebSocketError as exc:
+        ui.error(str(exc))
+        return 1
+    ui.info("session ended")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -392,6 +450,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _cmd_cp(args, console)
     if args.command == "config":
         return _cmd_config(args, console)
+    if args.command == "ws":
+        return _cmd_ws(args, console)
 
     parser.print_help()
     return 0

@@ -1,47 +1,496 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Remote shell</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
-  <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
-  <style>
-    html, body { margin: 0; height: 100%; background: #000; }
-    #term { height: 100%; }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terminal — remote-shell</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Ubuntu+Mono:wght@400;700&family=Ubuntu:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
+<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
+<style>
+  :root {
+    --chrome: #3c3b37;
+    --chrome-hover: #4d4c47;
+    --chrome-border: #242320;
+    --text: #eeeeec;
+    --muted: #b4b2aa;
+    --term-bg: #300a24;
+    --ok: #8ae234;
+    --warn: #fce94f;
+    --bad: #ef2929;
+    --ui: "Ubuntu", "Cantarell", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "Ubuntu Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--term-bg);
+    overflow: hidden;
+  }
+  body {
+    font-family: var(--ui);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ---- Header bar, GNOME style ---- */
+  #headerbar {
+    flex: 0 0 auto;
+    height: 40px;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    padding: 0 8px;
+    background: var(--chrome);
+    border-bottom: 1px solid var(--chrome-border);
+    user-select: none;
+  }
+  .hb-side { display: flex; align-items: center; gap: 6px; }
+  .hb-side.right { justify-content: flex-end; }
+
+  .title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    min-width: 0;
+    max-width: 60vw;
+  }
+  .title .host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .title .sub { color: var(--muted); font-weight: 400; white-space: nowrap; }
+  .title .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--muted); flex: 0 0 auto;
+  }
+  .title .dot[data-s="connected"] { background: var(--ok); }
+  .title .dot[data-s="connecting"] { background: var(--warn); animation: blink 1.2s steps(2, start) infinite; }
+  .title .dot[data-s="closed"] { background: var(--bad); }
+  @keyframes blink { to { opacity: 0.25; } }
+
+  /* Flat header buttons */
+  .btn {
+    font: 500 13px/1 var(--ui);
+    color: var(--text);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 7px 12px;
+    cursor: pointer;
+  }
+  .btn:hover { background: var(--chrome-hover); }
+  .btn:active { background: #5a5953; }
+  .btn:disabled { color: #7c7b75; background: transparent; cursor: default; }
+  .btn:focus-visible, .wc:focus-visible { outline: 2px solid #729fcf; outline-offset: 1px; }
+  .btn.primary { background: #4e9a06; border-color: #3b7504; }
+  .btn.primary:hover { background: #5cb008; }
+  .btn.primary:disabled { background: #3c3b37; border-color: transparent; }
+
+  /* Window controls: minimize, maximize, close */
+  .wc {
+    width: 26px; height: 26px;
+    border-radius: 50%;
+    border: 1px solid #1a1a18;
+    background: #55544e;
+    color: var(--text);
+    font: 700 12px/1 var(--ui);
+    padding: 0;
+    cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .wc:hover { background: #66655e; }
+  .wc.close:hover { background: #c01c28; border-color: #8b1620; }
+
+  /* ---- Terminal ---- */
+  #screen {
+    flex: 1;
+    min-height: 0;
+    padding: 6px 8px 4px 10px;
+  }
+  #term { width: 100%; height: 100%; }
+
+  /* Thin scrollbar, like GNOME */
+  .xterm .xterm-viewport::-webkit-scrollbar { width: 10px; }
+  .xterm .xterm-viewport::-webkit-scrollbar-track { background: transparent; }
+  .xterm .xterm-viewport::-webkit-scrollbar-thumb { background: #5b4658; border-radius: 5px; }
+  .xterm .xterm-viewport::-webkit-scrollbar-thumb:hover { background: #76586f; }
+</style>
 </head>
 <body>
-<div id="term"></div>
+
+<header id="headerbar">
+  <div class="hb-side">
+    <button class="btn primary" id="btnConnect">Connect</button>
+    <button class="btn" id="btnDisconnect" disabled>Disconnect</button>
+  </div>
+
+  <div class="title">
+    <span class="dot" id="dot" data-s="idle"></span>
+    <span class="host" id="host">Terminal</span>
+    <span class="sub" id="sub">· not connected</span>
+  </div>
+
+  <div class="hb-side right">
+    <button class="btn" id="btnClear">Clear</button>
+    <button class="wc" id="wcMin" title="Minimize" aria-label="Minimize" disabled>–</button>
+    <button class="wc" id="wcMax" title="Maximize" aria-label="Maximize" disabled>□</button>
+    <button class="wc close" id="wcClose" title="Close connection" aria-label="Close connection">×</button>
+  </div>
+</header>
+
+<div id="screen"><div id="term"></div></div>
+
 <script>
-  // Use only over a trusted network (LAN with care, or Tailscale).
-  // Plain ws:// is unencrypted. Prefer a wss:// endpoint for anything beyond that.
-  const url = prompt("WebSocket URL", "ws://192.168.1.50:8080/shell");
-  const token = prompt("Access token");
+(() => {
+  const DEFAULT_URL = 'ws://192.168.1.103:8080/shell';
 
-  const term = new Terminal({ cursorBlink: true, fontFamily: "monospace", convertEol: true });
-  term.open(document.getElementById("term"));
-
-  const ws = new WebSocket(url);
-  ws.binaryType = "arraybuffer";
-
-  ws.onopen = () => {
-    // The server requires auth as the first frame
-    ws.send(JSON.stringify({ type: "auth", token }));
-    ws.send(JSON.stringify({ type: "resize", rows: term.rows, cols: term.cols }));
+  // Ubuntu terminal palette (Tango colours on aubergine)
+  const THEME = {
+    background: '#300a24',
+    foreground: '#eeeeec',
+    cursor: '#eeeeec',
+    cursorAccent: '#300a24',
+    selectionBackground: '#5e3c58',
+    selectionForeground: '#eeeeec',
+    black: '#2e3436',
+    red: '#cc0000',
+    green: '#4e9a06',
+    yellow: '#c4a000',
+    blue: '#3465a4',
+    magenta: '#75507b',
+    cyan: '#06989a',
+    white: '#d3d7cf',
+    brightBlack: '#555753',
+    brightRed: '#ef2929',
+    brightGreen: '#8ae234',
+    brightYellow: '#fce94f',
+    brightBlue: '#729fcf',
+    brightMagenta: '#ad7fa8',
+    brightCyan: '#34e2e2',
+    brightWhite: '#eeeeec',
   };
 
-  ws.onmessage = (e) => {
-    term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
+  const $ = (id) => document.getElementById(id);
+  const enc = new TextEncoder();
+
+  // ---------- Terminal ----------
+  const term = new Terminal({
+    cursorBlink: true,
+    cursorStyle: 'block',
+    fontFamily: '"Ubuntu Mono", "DejaVu Sans Mono", ui-monospace, monospace',
+    fontSize: 15,
+    fontWeight: 400,
+    fontWeightBold: 700,
+    lineHeight: 1.15,
+    scrollback: 10000,
+    convertEol: true,
+    allowProposedApi: true,
+    theme: THEME,
+  });
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.open($('term'));
+
+  const fitNow = () => { try { fit.fit(); } catch (_) {} };
+
+  // ---------- State ----------
+  // mode: 'host' | 'token' (login prompts), 'connecting', 'live', 'closed'
+  let mode = 'host';
+  let ws = null;
+  let line = '';
+  let hostValue = '';
+  let saved = null;   // { url, token } kept in memory only, never persisted
+  let ctrlArmed = false;
+
+  // ---------- Output helpers ----------
+  const note = (msg) => term.write(`\r\n\x1b[2m${msg}\x1b[0m\r\n`);
+  const errLine = (msg) => term.write(`\r\n\x1b[31merror:\x1b[0m ${msg}\r\n`);
+
+  function hostLabel(url) {
+    if (!url) return 'Terminal';
+    try { return new URL(url).host; } catch (_) { return url; }
+  }
+
+  const STATE_TEXT = {
+    idle: 'not connected',
+    connecting: 'connecting…',
+    connected: 'connected',
+    closed: 'disconnected',
   };
 
-  ws.onclose = () => term.write("\r\n[disconnected]\r\n");
+  function setState(s) {
+    const dot = $('dot');
+    dot.dataset.s = s;
+    $('host').textContent = s === 'idle' && !saved ? 'Terminal' : hostLabel(saved && saved.url);
+    $('sub').textContent = '· ' + STATE_TEXT[s];
+    const active = s === 'connecting' || s === 'connected';
+    $('btnConnect').disabled = active;
+    $('btnDisconnect').disabled = !active;
+    document.title = `${STATE_TEXT[s]} — ${hostLabel(saved && saved.url)} · Terminal`;
+  }
 
-  term.onData((data) => {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(new TextEncoder().encode(data));
+  // ---------- Login prompts, typed inside the terminal ----------
+  function askHost() {
+    mode = 'host';
+    line = '';
+    const def = (saved && saved.url) || DEFAULT_URL;
+    term.write(`\r\n\x1b[1mhost\x1b[0m \x1b[2m[${def}]\x1b[0m: `);
+  }
+
+  function askToken() {
+    mode = 'token';
+    line = '';
+    term.write('\x1b[1mtoken\x1b[0m: ');
+  }
+
+  function submit() {
+    if (mode === 'host') {
+      const v = line.trim() || (saved && saved.url) || DEFAULT_URL;
+      if (!/^wss?:\/\//i.test(v)) {
+        errLine('URL must start with ws:// or wss://');
+        return askHost();
+      }
+      hostValue = v;
+      term.write('\r\n');
+      return askToken();
+    }
+    if (mode === 'token') {
+      let t = line.trim();
+      if (!t && saved && saved.url === hostValue) t = saved.token;
+      if (!t) {
+        errLine('token is required');
+        return askToken();
+      }
+      term.write('\r\n');
+      return connect(hostValue, t);
+    }
+  }
+
+  function lineInput(data) {
+    for (const ch of data) {
+      if (ch === '\r' || ch === '\n') return submit();
+      if (ch === '\x7f' || ch === '\b') {
+        if (line.length) {
+          line = line.slice(0, -1);
+          term.write('\b \b');
+        }
+        continue;
+      }
+      if (ch === '\x03') {
+        term.write('^C');
+        return askHost();
+      }
+      if (ch < ' ') continue;
+      line += ch;
+      term.write(mode === 'token' ? '*' : ch);
+    }
+  }
+
+  // ---------- Connection ----------
+  function connect(url, token) {
+    if (ws) {
+      const old = ws;
+      ws = null;
+      old.onopen = old.onmessage = old.onerror = old.onclose = null;
+      try { old.close(1000, 'replaced'); } catch (_) {}
+    }
+
+    saved = { url, token };
+    hostValue = url;
+    mode = 'connecting';
+    setState('connecting');
+    note(`connecting to ${url} …`);
+
+    let sock;
+    try {
+      sock = new WebSocket(url);
+    } catch (e) {
+      mode = 'closed';
+      setState('closed');
+      errLine('invalid WebSocket URL');
+      note('press Enter to try again');
+      return;
+    }
+    sock.binaryType = 'arraybuffer';
+    ws = sock;
+
+    sock.onopen = () => {
+      if (ws !== sock) return;
+      mode = 'live';
+      setState('connected');
+      term.focus();
+      // Auth is the first frame, as the shell server expects
+      sock.send(JSON.stringify({ type: 'auth', token }));
+      sock.send(JSON.stringify({ type: 'resize', rows: term.rows, cols: term.cols }));
+      note('connected · auth sent');
+    };
+
+    sock.onmessage = (e) => {
+      if (ws !== sock) return;
+      if (typeof e.data === 'string') {
+        term.write(e.data);
+      } else if (e.data instanceof ArrayBuffer) {
+        term.write(new Uint8Array(e.data));
+      } else if (e.data instanceof Blob) {
+        e.data.text().then((t) => term.write(t));
+      }
+    };
+
+    sock.onerror = () => {
+      if (ws !== sock) return;
+      errLine('connection error');
+    };
+
+    sock.onclose = (e) => {
+      if (ws !== sock) return;
+      const wasLive = mode === 'live';
+      ws = null;
+      mode = 'closed';
+      setState('closed');
+      if (wasLive) {
+        note(`session closed · code ${e.code}${e.reason ? ` · ${e.reason}` : ''}`);
+      } else {
+        errLine(`could not reach ${url}`);
+      }
+      note('press Enter to reconnect');
+    };
+  }
+
+  function disconnect(reason = 'disconnected') {
+    const s = ws;
+    ws = null;
+    if (s) {
+      s.onopen = s.onmessage = s.onerror = s.onclose = null;
+      try { s.close(1000, 'user'); } catch (_) {}
+    }
+    mode = 'closed';
+    setState('closed');
+    note(reason);
+    note('press Enter to reconnect');
+  }
+
+  function reconnect() {
+    if (saved) connect(saved.url, saved.token);
+    else askHost();
+  }
+
+  function send(str) {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(enc.encode(str));
+  }
+
+  // ---------- Sticky Ctrl (Ctrl armed from the keyboard shortcut) ----------
+  function applyCtrl(data) {
+    if (!ctrlArmed) return data;
+    ctrlArmed = false;
+    if (data.length === 1) {
+      const c = data.charCodeAt(0);
+      if (c >= 0x40 && c <= 0x7f) return String.fromCharCode(c & 0x1f);
+    }
+    return data;
+  }
+
+  // ---------- Input routing ----------
+  function handleInput(raw) {
+    const data = applyCtrl(raw);
+
+    if (mode === 'live') {
+      term.write(data);       // local echo so typing is visible
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(enc.encode(data));
+      } else {
+        errLine('socket not open — press Enter to reconnect');
+        mode = 'closed';
+        setState('closed');
+      }
+      return;
+    }
+    if (mode === 'connecting') {
+      if (data === '\x03') disconnect('connection cancelled');
+      return;
+    }
+    if (mode === 'closed') {
+      if (data.includes('\r')) reconnect();
+      return;
+    }
+    // Login prompts: ignore escape sequences such as arrow keys
+    if (data.length > 1 && data[0] === '\x1b') return;
+    lineInput(data);
+  }
+
+  term.onData(handleInput);
+
+  // ---------- Desktop shortcuts ----------
+  // Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes, as on Linux terminals.
+  // Plain Ctrl+C still goes to the remote shell as the interrupt key.
+  term.attachCustomKeyEventHandler((ev) => {
+    if (ev.type !== 'keydown') return true;
+    if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyC') {
+      const sel = term.getSelection();
+      if (sel && navigator.clipboard) navigator.clipboard.writeText(sel).catch(() => {});
+      ev.preventDefault();
+      return false;
+    }
+    if (ev.ctrlKey && ev.shiftKey && ev.code === 'KeyV') {
+      ev.preventDefault();
+      if (navigator.clipboard) {
+        navigator.clipboard.readText()
+          .then((t) => { if (t) handleInput(t.replace(/\r?\n/g, '\r')); })
+          .catch(() => {});
+      }
+      return false;
+    }
+    return true;
+  });
+
+  // ---------- Header buttons ----------
+  $('btnConnect').addEventListener('click', () => {
+    if (mode === 'live' || mode === 'connecting') return;
+    askHost();
+    term.focus();
+  });
+  $('btnDisconnect').addEventListener('click', () => disconnect());
+  $('btnClear').addEventListener('click', () => { term.clear(); term.focus(); });
+  $('wcClose').addEventListener('click', () => {
+    if (mode === 'live' || mode === 'connecting') disconnect('connection closed by user');
+  });
+
+  // ---------- Sizing ----------
+  term.onResize(({ rows, cols }) => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'resize', rows, cols }));
     }
   });
+
+  new ResizeObserver(() => requestAnimationFrame(fitNow)).observe($('screen'));
+  window.addEventListener('resize', () => requestAnimationFrame(fitNow));
+
+  $('screen').addEventListener('click', () => term.focus());
+  document.addEventListener('click', () => term.focus());
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) term.focus();
+  });
+  window.addEventListener('focus', () => term.focus());
+
+  // ---------- Boot ----------
+  (async () => {
+    try { await document.fonts.load('15px "Ubuntu Mono"'); } catch (_) {}
+    fitNow();
+  })();
+
+  fitNow();
+  setState('idle');
+  term.write('\x1b[1mTerminal\x1b[0m — remote-shell 1.0\r\n');
+  term.write('\x1b[2mWebSocket shell client. Plain ws:// is unencrypted; use it on trusted networks only.\x1b[0m\r\n');
+  term.write('\x1b[2mCtrl+Shift+C copies · Ctrl+Shift+V pastes\x1b[0m\r\n');
+  askHost();
+  term.focus();
+})();
 </script>
 </body>
 </html>
