@@ -415,6 +415,23 @@ Next:
 
        python3 $REPO_ROOT/cli.py ws ws://$PHONE_IP:$PORT/shell --token $SERVER_TOKEN
 
+  4. To get curl/wget/tar/unzip/vi WITHOUT Termux, push a static busybox
+     binary (aarch64 Android) to the phone and restart the app:
+
+       # On a machine with internet, download busybox:
+       curl -LO https://android.busybox.net/downloads/1.36.1/busybox-arm64
+
+       # Push to the phone (requires adb USB):
+       adb push busybox-arm64 /data/local/tmp/busybox-arm64
+       adb shell run-as com.example.rt cp /data/local/tmp/busybox-arm64 \
+           /data/data/com.example.rt/files/busybox
+       adb shell chmod 755 /data/data/com.example.rt/files/busybox
+
+       # Then restart RemoteTerminal (press Stop, then Start in the app)
+       # and use:
+       cmd busybox curl -LO https://example.com/file.zip
+       cmd busybox wget https://example.com/file.zip
+
 ────────────────────────────────────────────────────────────────────
 EOF
   return 0
