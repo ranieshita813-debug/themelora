@@ -13,6 +13,7 @@ import android.widget.TextView;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 
 /**
  * Setup screen shown on first launch (or when setup is invalid).
@@ -169,7 +170,7 @@ public class SetupActivity extends Activity {
                 setupMgr.writeState(SetupState.EXTRACTING, null);
                 // Clear leftovers from a failed attempt; otherwise extraction collides
                 // with existing entries (e.g. symlinks already present).
-                recursiveDelete(setupMgr.getRootfsTmpDir());
+                FileTree.deleteRecursively(setupMgr.getRootfsTmpDir());
                 setupMgr.getRootfsTmpDir().mkdirs();
 
                 TarExtractor.extract(tarball, setupMgr.getRootfsTmpDir(),
@@ -179,10 +180,14 @@ public class SetupActivity extends Activity {
                             mainHandler.post(() -> progressBar.setProgress(percent));
                         });
 
-                // Rename tmp -> rootfs (remove any existing rootfs first)
-                recursiveDelete(setupMgr.getRootfsDir());
-                if (!setupMgr.getRootfsTmpDir().renameTo(setupMgr.getRootfsDir())) {
-                    throw new IOException("Failed to rename rootfs.tmp to rootfs");
+                // Replace any existing rootfs, then move the new one into place.
+                FileTree.deleteRecursively(setupMgr.getRootfsDir());
+                try {
+                    Files.move(setupMgr.getRootfsTmpDir().toPath(),
+                            setupMgr.getRootfsDir().toPath());
+                } catch (IOException e) {
+                    throw new IOException("Failed to rename rootfs.tmp to rootfs: "
+                            + e.getMessage(), e);
                 }
 
                 // Verify through proot
@@ -312,22 +317,6 @@ public class SetupActivity extends Activity {
         String[] units = {"B", "KB", "MB", "GB", "TB"};
         double val = bytes / Math.pow(1024, exp);
         return String.format("%.1f %s", val, units[exp]);
-    }
-
-    /** Recursively delete a directory tree. */
-    private static void recursiveDelete(File f) {
-        if (f == null || !f.exists()) {
-            return;
-        }
-        if (f.isDirectory()) {
-            File[] children = f.listFiles();
-            if (children != null) {
-                for (File child : children) {
-                    recursiveDelete(child);
-                }
-            }
-        }
-        f.delete();
     }
 
     private void updateUi() {
