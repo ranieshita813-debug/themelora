@@ -224,53 +224,113 @@ test_connectivity() {
 }
 
 install_cmd_wrapper() {
-  local wrapper_dir
+  local wrapper_dir cmd_sh
   wrapper_dir="$(cd "$REPO_ROOT" && pwd)"
+  cmd_sh="$wrapper_dir/cmd"
 
-  # A tiny `cmd` shell function/alias that users can source in ~/.bashrc or ~/.zshrc.
-  # It turns `cmd <command>` into a remote /cmd call on the phone.
-  local cmd_sh="$wrapper_dir/cmd"
+  # Rewrite the wrapper with this session's PHONE_IP / SERVER_TOKEN baked in as defaults,
+  # while still allowing CMD_URL / CMD_TOKEN env overrides.
   cat > "$cmd_sh" <<WRAPPER
 #!/data/data/com.termux/files/usr/bin/env bash
-# cmd — run a command on the RemoteTerminal phone like Termux.
+# cmd — run commands on the RemoteTerminal phone, just like Termux.
 #
 # Usage:
-#   source cmd                  # then: cmd whoami
-#   ./cmd whoami                # standalone
+#   source cmd              # then:   cmd             (interactive shell, like Termux)
+#                              cmd whoami            (single command)
+#   ./cmd                   # standalone interactive shell
+#   ./cmd whoami            # standalone single command
 #   CMD_URL=ws://IP:8080/shell CMD_TOKEN=xxx ./cmd ls -la /sdcard
 #
 # Environment:
 #   CMD_URL     WebSocket URL of the phone shell (default: ws://PHONE_IP:8080/shell)
-#   CMD_TOKEN   auth token from the RemoteTerminal app
+#   CMD_TOKEN   auth token from the RemoteTerminal app (shown in the app UI)
 set -euo pipefail
 
-CMD_URL="${CMD_URL:-ws://${PHONE_IP:-PHONE_IP}:8080/shell}"
-CMD_TOKEN="${CMD_TOKEN:-${SERVER_TOKEN:-}}"
+HERE="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+CLI="\$HERE/cli.py"
+
+CMD_URL="\${CMD_URL:-ws://${PHONE_IP:-PHONE_IP}:8080/shell}"
+CMD_TOKEN="\${CMD_TOKEN:-${SERVER_TOKEN:-}}"
+
+usage() {
+  cat <<EOF
+Usage: source cmd   # then:   cmd             (interactive shell)
+                              cmd <command> [args...]  (single command)
+       ./cmd                   # standalone interactive shell
+       ./cmd <command> [args...]
+
+Env:  CMD_URL   WebSocket URL of the phone (default: ws://PHONE_IP:8080/shell)
+      CMD_TOKEN auth token from the RemoteTerminal app
+
+Example:
+  export CMD_URL=ws://192.168.1.45:8080/shell
+  export CMD_TOKEN=<token>
+  source cmd
+  cmd
+  cmd whoami
+  cmd ls -la /sdcard
+EOF
+}
 
 if [ "\${1:-}" = "--help" ] || [ "\${1:-}" = "-h" ]; then
-  echo "Usage: source cmd   # then: cmd <command> [args...]"
-  echo "       ./cmd <command> [args...]"
-  echo "Env: CMD_URL (default ws://PHONE_IP:8080/shell), CMD_TOKEN"
-  exit 0
+  usage
+  if [ "\${BASH_SOURCE[0]}" != "\$0" ]; then return 0; else exit 0; fi
 fi
 
-if [ -z "\${CMD_TOKEN}" ]; then
-  echo "error: set CMD_TOKEN (from the RemoteTerminal app) or edit this file." >&2
-  exit 1
-fi
+# ---------------------------------------------------------------------------
+# run_cmd — run a single command on the phone via the /cmd HTTP route.
+# ---------------------------------------------------------------------------
+run_cmd() {
+  if [ -z "\$CMD_TOKEN" ]; then
+    echo "error: set CMD_TOKEN (from the RemoteTerminal app) before using cmd" >&2
+    return 1
+  fi
+  if [ \$# -eq 0 ]; then
+    echo "error: no command given. Usage: cmd <command> [args...]" >&2
+    return 1
+  fi
+  COMMAND="\$(printf '%s ' "\$@" | sed 's/ \$//')"
+  # URL must be positional (before --token/--cmd) so argparse assigns it correctly.
+  python3 "\$CLI" ws "\$CMD_URL" --token "\$CMD_TOKEN" --cmd "\$COMMAND"
+}
 
-if [ \$# -eq 0 ]; then
-  echo "error: no command given. Usage: cmd <command> [args...]" >&2
-  exit 1
-fi
+# ---------------------------------------------------------------------------
+# run_shell — open an interactive WebSocket shell on the phone (like Termux).
+# ---------------------------------------------------------------------------
+run_shell() {
+  if [ -z "\$CMD_TOKEN" ]; then
+    echo "error: set CMD_TOKEN (from the RemoteTerminal app) before using cmd" >&2
+    return 1
+  fi
+  echo "Opening interactive shell on \$CMD_URL  (Ctrl-D to exit)"
+  python3 "\$CLI" ws "\$CMD_URL" --token "\$CMD_TOKEN"
+}
 
-COMMAND="\$(printf '%s ' "\$@" | sed 's/ \$//')"
-python3 "$wrapper_dir/cli.py" ws --cmd "\$CMD_URL" --token "\$CMD_TOKEN" --cmd "\$COMMAND"
+if [ "\${BASH_SOURCE[0]}" != "\$0" ]; then
+  # Sourced: expose \`cmd' as a shell function in the current shell.
+  #   cmd          -> interactive shell (like opening Termux)
+  #   cmd <cmd>    -> run a single command
+  cmd() {
+    if [ \$# -eq 0 ]; then
+      run_shell
+    else
+      run_cmd "\$@"
+    fi
+  }
+else
+  # Executed directly: no args -> interactive shell, else single command.
+  if [ \$# -eq 0 ]; then
+    run_shell
+  else
+    run_cmd "\$@"
+  fi
+fi
 WRAPPER
   chmod +x "$cmd_sh"
   log "Created $cmd_sh"
   log "Usage examples:"
-  log "  source $cmd_sh && cmd whoami"
+  log "  source $cmd_sh && cmd            # interactive shell (like opening Termux)"
+  log "  source $cmd_sh && cmd whoami     # single command"
   log "  CMD_TOKEN=<token> $cmd_sh ls -la /sdcard"
   return 0
 }

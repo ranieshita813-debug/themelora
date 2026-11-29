@@ -1,9 +1,11 @@
 #!/data/data/com.termux/files/usr/bin/env bash
-# cmd — run a command on the RemoteTerminal phone like Termux.
+# cmd — run commands on the RemoteTerminal phone, just like Termux.
 #
 # Usage:
-#   source cmd                  # then:   cmd whoami      (defines a shell function)
-#   ./cmd whoami                # standalone (single shot)
+#   source cmd              # then:   cmd             (interactive shell, like Termux)
+#                              cmd whoami            (single command)
+#   ./cmd                   # standalone interactive shell
+#   ./cmd whoami            # standalone single command
 #   ./cmd ls -la /sdcard
 #
 # Environment:
@@ -14,6 +16,7 @@
 #   export CMD_URL=ws://192.168.1.45:8080/shell
 #   export CMD_TOKEN=<token from app>
 #   source cmd
+#   cmd                      # <- interactive shell (like opening Termux)
 #   cmd whoami
 #   cmd ls -la /sdcard
 set -euo pipefail
@@ -26,7 +29,9 @@ CMD_TOKEN="${CMD_TOKEN:-}"
 
 usage() {
   cat <<EOF
-Usage: source cmd   # then:   cmd <command> [args...]
+Usage: source cmd   # then:   cmd             (interactive shell)
+                              cmd <command> [args...]  (single command)
+       ./cmd                   # standalone interactive shell
        ./cmd <command> [args...]
 
 Env:  CMD_URL   WebSocket URL of the phone (default: ws://PHONE_IP:8080/shell)
@@ -36,6 +41,7 @@ Example:
   export CMD_URL=ws://192.168.1.45:8080/shell
   export CMD_TOKEN=<token>
   source cmd
+  cmd
   cmd whoami
   cmd ls -la /sdcard
 EOF
@@ -47,10 +53,9 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# When sourced: define a `cmd` shell function so it behaves like a builtin.
-# When executed: run the remote command directly.
+# run_cmd — run a single command on the phone via the /cmd HTTP route.
 # ---------------------------------------------------------------------------
-run_remote() {
+run_cmd() {
   if [ -z "$CMD_TOKEN" ]; then
     echo "error: set CMD_TOKEN (from the RemoteTerminal app) before using cmd" >&2
     return 1
@@ -60,13 +65,38 @@ run_remote() {
     return 1
   fi
   COMMAND="$(printf '%s ' "$@" | sed 's/ $//')"
-  python3 "$CLI" ws --cmd "$CMD_URL" --token "$CMD_TOKEN" --cmd "$COMMAND"
+  # URL must be positional (before --token/--cmd) so argparse assigns it correctly.
+  python3 "$CLI" ws "$CMD_URL" --token "$CMD_TOKEN" --cmd "$COMMAND"
+}
+
+# ---------------------------------------------------------------------------
+# run_shell — open an interactive WebSocket shell on the phone (like Termux).
+# ---------------------------------------------------------------------------
+run_shell() {
+  if [ -z "$CMD_TOKEN" ]; then
+    echo "error: set CMD_TOKEN (from the RemoteTerminal app) before using cmd" >&2
+    return 1
+  fi
+  echo "Opening interactive shell on $CMD_URL  (Ctrl-D to exit)"
+  python3 "$CLI" ws "$CMD_URL" --token "$CMD_TOKEN"
 }
 
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
-  # Sourced: expose `cmd` as a function in the current shell.
-  cmd() { run_remote "$@"; }
+  # Sourced: expose `cmd` as a shell function in the current shell.
+  #   cmd          -> interactive shell (like opening Termux)
+  #   cmd <cmd>    -> run a single command
+  cmd() {
+    if [ $# -eq 0 ]; then
+      run_shell
+    else
+      run_cmd "$@"
+    fi
+  }
 else
-  # Executed directly: run once and exit.
-  run_remote "$@"
+  # Executed directly: no args -> interactive shell, else single command.
+  if [ $# -eq 0 ]; then
+    run_shell
+  else
+    run_cmd "$@"
+  fi
 fi
