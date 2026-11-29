@@ -238,24 +238,29 @@ public class ShellServer {
         String fullCmd = cmd + " 2>&1";
 
         // Prepend busybox if available so commands like curl, wget, tar, unzip, vi
-        // work without Termux installed. The app's files dir is mounted noexec on
-        // Android, so copy busybox to /data/local/tmp/ for execution if possible.
+        // work without Termux installed. Android mounts app files dir noexec, so
+        // copy busybox to an executable location: /data/local/tmp/ first, then
+        // the app's cache dir (usually executable).
         String busyboxPrefix = "";
         File bb = busybox;
         if (bb != null && bb.exists() && bb.canRead()) {
-            File tmpBb = new File("/data/local/tmp/busybox");
-            if (!tmpBb.exists()) {
-                try {
-                    java.nio.file.Files.copy(bb.toPath(), tmpBb.toPath(),
-                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    tmpBb.setExecutable(true);
-                } catch (Exception ignored) {
-                    // /data/local/tmp not writable by this app; user must copy manually.
-                    busyboxPrefix = bb.getAbsolutePath() + " -- "; // will fail with permission denied
+            File[] candidates = {
+                new File("/data/local/tmp/busybox"),
+                new File(dir, "cache/busybox"),
+            };
+            for (File tmpBb : candidates) {
+                if (!tmpBb.exists()) {
+                    try {
+                        java.nio.file.Files.copy(bb.toPath(), tmpBb.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        tmpBb.setExecutable(true);
+                    } catch (Exception ignored) {
+                    }
                 }
-            }
-            if (tmpBb.exists() && tmpBb.canExecute()) {
-                busyboxPrefix = tmpBb.getAbsolutePath() + " -- ";
+                if (tmpBb.exists() && tmpBb.canExecute()) {
+                    busyboxPrefix = tmpBb.getAbsolutePath() + " -- ";
+                    break;
+                }
             }
         }
 
