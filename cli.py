@@ -67,7 +67,6 @@ from malora.parsing import (
     parse_shellcode,
     validate_base,
 )
-from malora.repl.app import run_repl
 from malora.runner import check_runnable, run_binary
 from malora.session import Session, build_payload, report_apk, report_build
 
@@ -190,9 +189,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_build_args(build_cmd)
 
-    sub.add_parser(
-        "repl", help="start the interactive workbench", formatter_class=RichHelpFormatter
-    )
     sub.add_parser(
         "doctor", help="check the toolchain and exit", formatter_class=RichHelpFormatter
     )
@@ -322,11 +318,6 @@ def _cmd_build(args: argparse.Namespace, console: Console) -> int:
     return _build_and_report(data, args, console)
 
 
-def _cmd_repl(args: argparse.Namespace, console: Console) -> int:
-    run_repl()
-    return 0
-
-
 def _cmd_doctor(args: argparse.Namespace, console: Console) -> int:
     from malora import toolchain
 
@@ -425,7 +416,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     console = _build_console(args.no_color, args.color)
 
-    if args.command in (None, "repl", "cp"):
+    if args.command in (None, "cp"):
         if Panel is not None:
             console.print(
                 Panel.fit(
@@ -446,8 +437,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "build":
         return _cmd_build(args, console)
-    if args.command == "repl":
-        return _cmd_repl(args, console)
     if args.command == "doctor":
         return _cmd_doctor(args, console)
     if args.command == "cp":
