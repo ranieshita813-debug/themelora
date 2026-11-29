@@ -24,55 +24,25 @@ JNI_INC="/data/data/com.termux/files/usr/lib/jvm/java-21-openjdk/include"
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex" "$NATIVE_OUT" "$OUT/assets"
 
-# Bundle static binaries from android/static-bin/ into the APK assets.
-# Compiles any .c sources found; copies pre-built binaries as-is.
+# Bundle standalone curl and wget native binaries into the APK assets.
+# Compiles curl.c and wget.c from android/static-bin/.
 mkdir -p "$OUT/assets/bin"
 
 STATIC_BIN_DIR="$ROOT/static-bin"
 
-# 1) Compile any .c sources in android/static-bin/
-if [ -d "$STATIC_BIN_DIR" ]; then
-  for f in "$STATIC_BIN_DIR"/*.c; do
-    [ -f "$f" ] || continue
-    base="$(basename "$f" .c)"
-    echo "    Compiling $base from static-bin/..."
+# Compile curl.c and wget.c
+for cmd in curl wget; do
+  src="$STATIC_BIN_DIR/$cmd.c"
+  if [ -f "$src" ]; then
+    echo "    Compiling $cmd from static-bin/$cmd.c..."
     aarch64-linux-android-clang -O2 \
-      -o "$OUT/assets/bin/$base" "$f"
-    chmod +x "$OUT/assets/bin/$base"
-    echo "    Bundled $base (compiled from static-bin/)"
-  done
-fi
-
-# 2) Bundle any pre-built binaries (non-.c files) from android/static-bin/
-if [ -d "$STATIC_BIN_DIR" ]; then
-  for f in "$STATIC_BIN_DIR"/*; do
-    [ -f "$f" ] || continue
-    case "$f" in
-      *.c) continue ;;
-    esac
-    cp "$f" "$OUT/assets/bin/"
-    chmod +x "$OUT/assets/bin/$(basename "$f")"
-    echo "    Bundled static binary: $(basename "$f")"
-  done
-fi
-
-# 3) Compile minitool.c as default if nothing else was provided
-if [ ! -f "$OUT/assets/bin/minitool" ]; then
-  echo "    Compiling minitool.c (download/echo/cat native binary)..."
-  aarch64-linux-android-clang -static -O2 \
-    -o "$OUT/assets/bin/minitool" "$ROOT/static-bin/minitool.c"
-  chmod +x "$OUT/assets/bin/minitool"
-  echo "    Bundled minitool (download/echo/cat)"
-fi
-
-# Bundle busybox from Termux as fallback for curl/wget/tar/unzip
-TERMUX_BUSYBOX="/data/data/com.termux/files/usr/bin/busybox"
-if [ -f "$TERMUX_BUSYBOX" ]; then
-  cp "$TERMUX_BUSYBOX" "$OUT/assets/bin/busybox"
-  echo "    Bundled busybox from Termux ($TERMUX_BUSYBOX)"
-else
-  echo "    warn: Termux busybox not found at $TERMUX_BUSYBOX"
-fi
+      -o "$OUT/assets/bin/$cmd" "$src"
+    chmod +x "$OUT/assets/bin/$cmd"
+    echo "    Bundled $cmd (native binary)"
+  else
+    echo "    warn: $STATIC_BIN_DIR/$cmd.c not found"
+  fi
+done
 
 echo "==> 1/4 Building native PTY library (arm64-v8a)"
 JDK_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
