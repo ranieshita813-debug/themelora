@@ -87,6 +87,7 @@ public class ShellServer {
     private volatile boolean running;
     private ServerSocket server;
     private int cmdTimeoutSeconds = SetupConstants.DEFAULT_CMD_TIMEOUT_SECONDS;
+    private String bindAddr = "0.0.0.0";
 
     public ShellServer(Context ctx, String token, File dir, int port,
                        SetupManager setupMgr) {
@@ -95,6 +96,11 @@ public class ShellServer {
         this.dir = dir;
         this.port = port;
         this.setupMgr = setupMgr;
+    }
+
+    /** Set the bind address. Defaults to 0.0.0.0 (all interfaces). */
+    public void setBindAddress(String addr) {
+        this.bindAddr = addr;
     }
 
     /** Directory where jniLibs/<abi>/lib<name>.so is installed as an executable file. */
@@ -184,8 +190,8 @@ public class ShellServer {
         writeShellRc();
         server = new ServerSocket();
         server.setReuseAddress(true);
-        // Bind to loopback only by default for security.
-        server.bind(new InetSocketAddress("127.0.0.1", port));
+        // Bind to all interfaces by default so remote hosts can connect.
+        server.bind(new InetSocketAddress(bindAddr, port));
         running = true;
         pool.execute(() -> {
             while (running) {
@@ -255,11 +261,14 @@ public class ShellServer {
 
             // Authentication
             if ("/cmd".equals(path)) {
-                // Bearer token from Authorization header
-                String authHeader = headers.get("authorization");
+                // Bearer token from Authorization header, fallback to query param
                 String given = null;
+                String authHeader = headers.get("authorization");
                 if (authHeader != null && authHeader.startsWith("Bearer ")) {
                     given = NullSanitizer.strip(authHeader.substring("Bearer ".length()).trim());
+                }
+                if (given == null) {
+                    given = NullSanitizer.strip(queryParam(query, "token"));
                 }
                 if (!authOk(given)) {
                     send(out, 401, "text/plain", "unauthorized");
