@@ -177,8 +177,8 @@ public class SetupActivity extends Activity {
                             mainHandler.post(() -> progressBar.setProgress(percent));
                         });
 
-                // Rename tmp -> rootfs
-                setupMgr.getRootfsDir().delete();
+                // Rename tmp -> rootfs (remove any existing rootfs first)
+                recursiveDelete(setupMgr.getRootfsDir());
                 if (!setupMgr.getRootfsTmpDir().renameTo(setupMgr.getRootfsDir())) {
                     throw new IOException("Failed to rename rootfs.tmp to rootfs");
                 }
@@ -310,6 +310,22 @@ public class SetupActivity extends Activity {
         String[] units = {"B", "KB", "MB", "GB", "TB"};
         double val = bytes / Math.pow(1024, exp);
         return String.format("%.1f %s", val, units[exp]);
+    }
+
+    /** Recursively delete a directory tree. */
+    private static void recursiveDelete(File f) {
+        if (f == null || !f.exists()) {
+            return;
+        }
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    recursiveDelete(child);
+                }
+            }
+        }
+        f.delete();
     }
 
     private void updateUi() {
