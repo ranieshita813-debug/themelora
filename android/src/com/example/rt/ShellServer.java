@@ -246,7 +246,7 @@ public class ShellServer {
         if (bb != null && bb.exists() && bb.canRead()) {
             File[] candidates = {
                 new File("/data/local/tmp/busybox"),
-                new File(dir, "cache/busybox"),
+                new File(dir.getParentFile(), "cache/busybox"),
             };
             for (File tmpBb : candidates) {
                 if (!tmpBb.exists()) {
