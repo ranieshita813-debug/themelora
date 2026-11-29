@@ -249,13 +249,12 @@ public class ShellServer {
                 new File(dir.getParentFile(), "cache/busybox"),
             };
             for (File tmpBb : candidates) {
-                if (!tmpBb.exists()) {
-                    try {
-                        java.nio.file.Files.copy(bb.toPath(), tmpBb.toPath(),
-                                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                        tmpBb.setExecutable(true);
-                    } catch (Exception ignored) {
-                    }
+                try {
+                    tmpBb.getParentFile().mkdirs();
+                    java.nio.file.Files.copy(bb.toPath(), tmpBb.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    tmpBb.setExecutable(true);
+                } catch (Exception ignored) {
                 }
                 if (tmpBb.exists() && tmpBb.canExecute()) {
                     busyboxPrefix = tmpBb.getAbsolutePath() + " -- ";
