@@ -195,12 +195,35 @@ public class ShellServer {
         // instead of being silently dropped.
         String fullCmd = cmd + " 2>&1";
 
-        // Broad PATH so common binaries (ls, sh, busybox, magisk tools, etc.) resolve
-        // without the user typing absolute paths.
+        // Build a Termux-aware PATH so commands like pkg, curl, tsu, etc. resolve
+        // without absolute paths. Check common Termux install locations.
+        String termuxPrefix = null;
+        for (String candidate : new String[] {
+                "/data/data/com.termux/files/usr",
+                Environment.getExternalStorageDirectory().getAbsolutePath() + "/usr",
+        }) {
+            if (new File(candidate).exists()) {
+                termuxPrefix = candidate;
+                break;
+            }
+        }
+
+        StringBuilder pathBuilder = new StringBuilder();
+        pathBuilder.append("/system/bin:/system/xbin:/vendor/bin:/system/sbin:");
+        if (termuxPrefix != null) {
+            pathBuilder.append(termuxPrefix).append("/bin:");
+            pathBuilder.append(termuxPrefix).append("/xbin:");
+        }
+        pathBuilder.append("/data/local/bin:/data/local/tmp:/bin:/usr/bin");
+
         String[] envp = {
-                "PATH=/system/bin:/system/xbin:/vendor/bin:/system/sbin:/data/local/bin:/data/local/tmp:/bin:/usr/bin",
+                "PATH=" + pathBuilder.toString(),
                 "HOME=" + dir.getAbsolutePath(),
                 "TERM=xterm-256color",
+                termuxPrefix != null ? "TERMUX_PREFIX=" + termuxPrefix : "TERMUX_PREFIX=",
+                termuxPrefix != null ? "TERMUX_HOME=" + new File(termuxPrefix, "home").getAbsolutePath()
+                                      : "TERMUX_HOME=",
+                "TMPDIR=" + new File(dir, "tmp").getAbsolutePath(),
         };
 
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
@@ -534,10 +557,34 @@ public class ShellServer {
         // Give the shell a real controlling terminal (PTY). Without this the
         // shell runs tty-less, prints "can't find tty fd", and there is no
         // interactive input over the WebSocket.
+        // Build Termux-aware env so interactive commands (pkg, curl, etc.) resolve.
+        String termuxPrefix = null;
+        for (String candidate : new String[] {
+                "/data/data/com.termux/files/usr",
+                Environment.getExternalStorageDirectory().getAbsolutePath() + "/usr",
+        }) {
+            if (new File(candidate).exists()) {
+                termuxPrefix = candidate;
+                break;
+            }
+        }
+
+        StringBuilder wsPath = new StringBuilder();
+        wsPath.append("/system/bin:/system/xbin:");
+        if (termuxPrefix != null) {
+            wsPath.append(termuxPrefix).append("/bin:");
+            wsPath.append(termuxPrefix).append("/xbin:");
+        }
+        wsPath.append("/data/local/bin:/data/local/tmp:/bin:/usr/bin");
+
         String[] envp = {
+                "PATH=" + wsPath.toString(),
                 "HOME=" + dir.getAbsolutePath(),
                 "TERM=xterm-256color",
-                "PATH=/system/bin:/system/xbin",
+                termuxPrefix != null ? "TERMUX_PREFIX=" + termuxPrefix : "TERMUX_PREFIX=",
+                termuxPrefix != null ? "TERMUX_HOME=" + new File(termuxPrefix, "home").getAbsolutePath()
+                                      : "TERMUX_HOME=",
+                "TMPDIR=" + new File(dir, "tmp").getAbsolutePath(),
         };
         final PtyHelper shell;
         try {

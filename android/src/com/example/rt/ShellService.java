@@ -9,10 +9,14 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.util.Base64;
 import android.os.IBinder;
+import android.os.Environment;
 
+import java.io.File;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.SecureRandom;
 import java.util.Collections;
 
@@ -54,6 +58,8 @@ public class ShellService extends Service {
             server = new ShellServer(token(this), getFilesDir(), PORT);
             server.start();
             running = true;
+            // Write connection info to external storage so the setup script can read it via adb
+            writeConnectionInfo(this);
         } catch (Exception e) {
             server = null;
             running = false;
@@ -98,6 +104,23 @@ public class ShellService extends Service {
     public static void rotate(Context c) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putString(KEY, newToken()).apply();
+    }
+
+    /** Writes ip+token+ws URL to external storage so adb can read them for auto-setup. */
+    public static void writeConnectionInfo(Context c) {
+        try {
+            File sd = Environment.getExternalStorageDirectory();
+            File f = new File(sd, "RemoteTerminal.connection");
+            String ip = localIp();
+            String tok = token(c);
+            String info =
+                    "ip=" + ip + "\n" +
+                    "token=" + tok + "\n" +
+                    "ws_url=ws://" + ip + ":" + PORT + "/shell\n" +
+                    "cmd_url=http://" + ip + ":" + PORT + "/cmd?token=" + tok + "\n";
+            Files.writeString(f.toPath(), info, StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+        }
     }
 
     public static String localIp() {

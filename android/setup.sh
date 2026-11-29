@@ -158,6 +158,11 @@ install_apk() {
     return 1
   }
   log "APK installed (package com.example.rt)."
+
+  # Auto-launch the app so it starts listening on port $PORT.
+  log "Launching RemoteTerminal app..."
+  adb shell am start -n com.example.rt/com.example.rt.MainActivity >/dev/null 2>&1 || true
+  log "App launched — press Start in the app UI if it does not begin automatically."
   return 0
 }
 
