@@ -1,6 +1,7 @@
 package com.example.rt;
 
 import android.app.Activity;
+import android.content.pm.ApplicationInfo;
 import android.os.AsyncTask;
 import android.os.Bundle;
 import android.os.Handler;
@@ -10,6 +11,9 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+
+import java.io.File;
+import java.io.IOException;
 
 /**
  * Setup screen shown on first launch (or when setup is invalid).
@@ -142,7 +146,19 @@ public class SetupActivity extends Activity {
                     }
                 });
 
-        new Thread(downloadTask::run).start();
+        new Thread(() -> {
+            try {
+                downloadTask.run();
+            } catch (IOException e) {
+                mainHandler.post(() -> {
+                    setupMgr.writeState(SetupState.FAILED, null);
+                    setStatus("Failed", "Download error: " + e.getMessage());
+                    retryButton.setVisibility(View.VISIBLE);
+                    startButton.setVisibility(View.GONE);
+                    progressBar.setVisibility(View.GONE);
+                });
+            }
+        }).start();
     }
 
     private void extractTarball(File tarball) {
@@ -203,13 +219,13 @@ public class SetupActivity extends Activity {
             }
         }
 
-        boolean ok = false;
+        final boolean[] ok = {false};
         if (proot != null) {
-            ok = ProbeRunner.runProbe(this, setupMgr.getRootfsDir(), proot);
+            ok[0] = ProbeRunner.runProbe(this, setupMgr.getRootfsDir(), proot);
         }
 
         mainHandler.post(() -> {
-            if (ok) {
+            if (ok[0]) {
                 setupMgr.writeState(SetupState.READY, SetupConstants.ROOTFS_VERSION);
                 setStatus("Ready", "Rootfs ready. Open terminal to use.");
                 retryButton.setVisibility(View.GONE);
@@ -270,7 +286,19 @@ public class SetupActivity extends Activity {
                         });
                     }
                 });
-        new Thread(downloadTask::run).start();
+        new Thread(() -> {
+            try {
+                downloadTask.run();
+            } catch (IOException e) {
+                mainHandler.post(() -> {
+                    setupMgr.writeState(SetupState.FAILED, null);
+                    setStatus("Failed", "Download error: " + e.getMessage());
+                    retryButton.setVisibility(View.VISIBLE);
+                    startButton.setVisibility(View.GONE);
+                    progressBar.setVisibility(View.GONE);
+                });
+            }
+        }).start();
     }
 
     private void setStatus(String stage, String message) {

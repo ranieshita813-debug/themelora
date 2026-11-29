@@ -7,9 +7,12 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 
 import java.io.File;
+import java.io.IOException;
 
 /**
  * Foreground service that keeps the rootfs download alive while the app is
@@ -23,6 +26,7 @@ public class DownloadService extends Service {
     private DownloadTask task;
     private Thread taskThread;
     private volatile boolean stopped;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -66,7 +70,17 @@ public class DownloadService extends Service {
                             stopSelf();
                         }
                     });
-            taskThread = new Thread(task::run);
+            taskThread = new Thread(() -> {
+                try {
+                    task.run();
+                } catch (IOException e) {
+                    mainHandler.post(() -> {
+                        updateNotification(percent(), "Failed: " + e.getMessage());
+                        stopForeground(true);
+                        stopSelf();
+                    });
+                }
+            });
             taskThread.start();
 
             startForeground(NOTIFICATION_ID, buildNotification(0, "Starting download..."));

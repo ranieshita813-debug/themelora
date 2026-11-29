@@ -36,6 +36,7 @@ public final class TarExtractor {
     private static final byte TYPEFLAG_DIR = '5';
     private static final byte TYPEFLAG_SYMLINK = '2';
     private static final byte TYPEFLAG_HARDLINK = '1';
+    // Regular and regular-old share the same value; handle both in one case.
 
     private TarExtractor() {}
 
@@ -89,35 +90,32 @@ public final class TarExtractor {
 
                 switch (typeflag) {
                     case TYPEFLAG_DIR:
+                        target.mkdirs();
+                        applyPermissions(target, modeStr);
+                        break;
                     case TYPEFLAG_REGULAR:
-                    case TYPEFLAG_REGULAR_OLD:
-                        if (typeflag == TYPEFLAG_DIR) {
-                            target.mkdirs();
-                            applyPermissions(target, modeStr);
-                        } else {
-                            target.getParentFile().mkdirs();
-                            try (FileOutputStream out =
-                                         new FileOutputStream(target)) {
-                                byte[] buf = new byte[8192];
-                                long remaining = size;
-                                while (remaining > 0) {
-                                    int toRead = (int) Math.min(
-                                            buf.length, remaining);
-                                    int n = in.read(buf, 0, toRead);
-                                    if (n <= 0) {
-                                        throw new IOException(
-                                                "Unexpected EOF in tar entry: "
-                                                        + name);
-                                    }
-                                    out.write(buf, 0, n);
-                                    remaining -= n;
-                                    readSoFar += n;
-                                    if (listener != null) {
-                                        listener.onProgress(readSoFar, total);
-                                    }
+                        target.getParentFile().mkdirs();
+                        try (FileOutputStream out =
+                                     new FileOutputStream(target)) {
+                            byte[] buf = new byte[8192];
+                            long remaining = size;
+                            while (remaining > 0) {
+                                int toRead = (int) Math.min(
+                                        buf.length, remaining);
+                                int n = in.read(buf, 0, toRead);
+                                if (n <= 0) {
+                                    throw new IOException(
+                                            "Unexpected EOF in tar entry: "
+                                                    + name);
                                 }
-                                applyPermissions(target, modeStr);
+                                out.write(buf, 0, n);
+                                remaining -= n;
+                                readSoFar += n;
+                                if (listener != null) {
+                                    listener.onProgress(readSoFar, total);
+                                }
                             }
+                            applyPermissions(target, modeStr);
                         }
                         break;
                     case TYPEFLAG_SYMLINK:
@@ -222,9 +220,9 @@ public final class TarExtractor {
     private static void applyPermissions(File f, String modeStr) {
         try {
             int mode = Integer.parseInt(modeStr.trim(), 8);
-            boolean readable = (mode & 0o400) != 0;
-            boolean writable = (mode & 0o200) != 0;
-            boolean executable = (mode & 0o100) != 0;
+            boolean readable = (mode & 256) != 0;   // 0o400
+            boolean writable = (mode & 128) != 0;   // 0o200
+            boolean executable = (mode & 64) != 0;  // 0o100
             f.setReadable(readable, false);
             f.setWritable(writable, false);
             f.setExecutable(executable, false);

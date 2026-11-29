@@ -25,7 +25,7 @@ import java.nio.file.Files;
  */
 public final class DownloadTask {
 
-    private interface Listener {
+    public interface Listener {
         void onProgress(long downloaded, long total, int percent);
         void onStage(String stage);
         void onSuccess(File tarball);
@@ -41,6 +41,7 @@ public final class DownloadTask {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private volatile boolean cancelled;
+    private int lastPercent = 0;
 
     public DownloadTask(Context context, String url, String expectedSha256,
                         File dest, File tmpFile, Listener listener) {
@@ -173,10 +174,7 @@ public final class DownloadTask {
         conn.setReadTimeout(SetupConstants.DOWNLOAD_TIMEOUT_MS);
         try {
             int code = conn.getResponseCode();
-            if (code == HttpURLConnection.HTTP_MOVED_PERM
-                    || code == HttpURLConnection.HTTP_MOVED_TEMP
-                    || code == HttpURLConnection.HTTP_SEE_OTHER
-                    || code == HttpURLConnection.HTTP_TEMP_REDIRECT) {
+            if (code == 301 || code == 302 || code == 303 || code == 307) {
                 String loc = conn.getHeaderField("Location");
                 if (loc != null) {
                     URL redirect = new URL(u, loc);
@@ -242,10 +240,7 @@ public final class DownloadTask {
 
         try {
             int code = conn.getResponseCode();
-            if (code == HttpURLConnection.HTTP_MOVED_PERM
-                    || code == HttpURLConnection.HTTP_MOVED_TEMP
-                    || code == HttpURLConnection.HTTP_SEE_OTHER
-                    || code == HttpURLConnection.HTTP_TEMP_REDIRECT) {
+            if (code == 301 || code == 302 || code == 303 || code == 307) {
                 String loc = conn.getHeaderField("Location");
                 if (loc != null) {
                     URL redirect = new URL(u, loc);

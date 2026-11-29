@@ -13,13 +13,13 @@ public final class Sha256 {
 
     /** Returns the SHA-256 hex digest of a file. */
     public static String of(File file) throws IOException {
+        MessageDigest md;
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            md = MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IOException("SHA-256 not available", e);
         }
         try (FileInputStream in = new FileInputStream(file)) {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) != -1) {
