@@ -270,6 +270,10 @@ public class ShellServer {
             pathBuilder.append(termuxPrefix).append("/bin:");
             pathBuilder.append(termuxPrefix).append("/xbin:");
         }
+        // Add shared storage where bundled curl/wget are extracted (executable).
+        pathBuilder.append(Environment.getExternalStorageDirectory().getAbsolutePath())
+                .append("/Android/data/").append(ctx.getPackageName())
+                .append("/files:");
         pathBuilder.append("/data/local/bin:/data/local/tmp:/bin:/usr/bin");
 
         String[] envp = {
