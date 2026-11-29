@@ -200,18 +200,21 @@ public final class TarExtractor {
 
                 } else if (type == TYPE_HARDLINK) {
                     File linkTarget = resolveInside(destRoot, destDir, linkName);
-                    if (linkTarget.exists()) {
-                        ensureParent(target);
-                        deleteIfPresent(target);
-                        try {
-                            Files.createLink(target.toPath(), linkTarget.toPath());
-                        } catch (UnsupportedOperationException e) {
-                            Log.w(TAG, "Hard link not supported: " + name);
-                        }
-                    } else {
-                        // Target not yet extracted; skip this hardlink.
-                        Log.w(TAG, "Hard link target not yet available: " + name
+                    if (!linkTarget.exists()) {
+                        throw new IOException("Hard link target missing for " + name
                                 + " -> " + linkName);
+                    }
+                    ensureParent(target);
+                    deleteIfPresent(target);
+                    try {
+                        Files.createLink(target.toPath(), linkTarget.toPath());
+                    } catch (UnsupportedOperationException | IOException e) {
+                        // Some filesystems (or sandboxes) refuse link(2). Copying the
+                        // content gives the same result for an executable or library.
+                        Log.w(TAG, "Hard link failed for " + name + " (" + e.getMessage()
+                                + "); copying instead");
+                        Files.copy(linkTarget.toPath(), target.toPath());
+                        applyFileMode(target, mode);
                     }
                     skipData(in, size);
                     consumed += paddedLength(size);
