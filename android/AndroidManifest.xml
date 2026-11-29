@@ -23,6 +23,10 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name="com.example.rt.SetupActivity"
+            android:exported="false" />
+
         <service
             android:name="com.example.rt.ShellService"
             android:exported="false"
