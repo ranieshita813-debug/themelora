@@ -60,7 +60,8 @@ public class ShellService extends Service {
             server = null;
         }
         try {
-            server = new ShellServer(this, token(this), getFilesDir(), PORT);
+            SetupManager setupMgr = new SetupManager(this);
+            server = new ShellServer(this, token(this), getFilesDir(), PORT, setupMgr);
             server.start();
             running = true;
             // Write connection info to external storage so the setup script can read it via adb
@@ -111,18 +112,20 @@ public class ShellService extends Service {
                 .edit().putString(KEY, newToken()).apply();
     }
 
-    /** Writes ip+token+ws URL to external storage so adb can read them for auto-setup. */
+    /** Writes ip+ws URL to external storage so the setup script can read it via adb.
+     *  Token is NOT included in URLs; it is sent via Authorization: Bearer header.
+     */
     public static void writeConnectionInfo(Context c) {
         try {
             File sd = Environment.getExternalStorageDirectory();
             File f = new File(sd, "RemoteTerminal.connection");
             String ip = localIp();
-            String tok = token(c);
             String info =
                     "ip=" + ip + "\n" +
-                    "token=" + tok + "\n" +
+                    "port=" + PORT + "\n" +
                     "ws_url=ws://" + ip + ":" + PORT + "/shell\n" +
-                    "cmd_url=http://" + ip + ":" + PORT + "/cmd?token=" + tok + "\n";
+                    "cmd_url=http://" + ip + ":" + PORT + "/cmd\n" +
+                    "auth=Authorization: Bearer <TOKEN>\n";
             Files.writeString(f.toPath(), info, StandardCharsets.UTF_8);
         } catch (Exception ignored) {
         }

@@ -1,6 +1,7 @@
 package com.example.rt;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
@@ -8,6 +9,10 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+/**
+ * Main activity. On launch, checks if setup is ready; if not, opens
+ * SetupActivity. Otherwise, shows the start/stop server controls.
+ */
 public class MainActivity extends Activity {
 
     private TextView status;
@@ -19,6 +24,15 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+        }
+
+        SetupManager setupMgr = new SetupManager(this);
+        if (!setupMgr.isSetupReadyAndCurrent(SetupConstants.ROOTFS_VERSION)) {
+            // Setup not yet done; go to setup screen.
+            Intent intent = new Intent(this, SetupActivity.class);
+            startActivity(intent);
+            finish();
+            return;
         }
 
         LinearLayout root = new LinearLayout(this);
@@ -33,7 +47,6 @@ public class MainActivity extends Activity {
         info = new TextView(this);
         info.setTextSize(14);
         info.setTextColor(0xFFBBBBBB);
-        info.setTextIsSelectable(true);
 
         root.addView(status);
         root.addView(info);
@@ -67,7 +80,6 @@ public class MainActivity extends Activity {
     }
 
     private void refreshLater() {
-        // Give the service a moment to start or stop before reading its state
         getWindow().getDecorView().postDelayed(this::refresh, 500);
     }
 
@@ -81,8 +93,8 @@ public class MainActivity extends Activity {
 
         info.setText(
                 "WebSocket: ws://" + ip + ":" + ShellService.PORT + "/shell\n\n" +
-                "Browser file list:\nhttp://" + ip + ":" + ShellService.PORT +
-                "/files?token=" + token + "\n\n" +
+                "Run command:\nhttp://" + ip + ":" + ShellService.PORT +
+                "/cmd (Authorization: Bearer <TOKEN>)\n\n" +
                 "Token: " + token + "\n\n" +
                 "After New token, press Stop and Start to apply it."
         );

@@ -45,6 +45,20 @@ for cmd in curl wget; do
   fi
 done
 
+# Bundle proot binary as libproot.so into native lib dir.
+# Expect a prebuilt aarch64 Android proot binary at static-bin/proot
+# (or PROOT_BIN env override). If missing, setup will show an error
+# instead of crashing.
+PROOT_SRC="${PROOT_BIN:-$STATIC_BIN_DIR/proot}"
+if [ -f "$PROOT_SRC" ]; then
+  cp "$PROOT_SRC" "$OUT/native/lib/arm64-v8a/libproot.so"
+  chmod +x "$OUT/native/lib/arm64-v8a/libproot.so"
+  echo "    Bundled libproot.so in native lib dir (executable on Android)"
+else
+  echo "    warn: proot binary not found at $PROOT_SRC"
+  echo "    Setup will show an error if proot is required."
+fi
+
 echo "==> 1/4 Building native PTY library (arm64-v8a)"
 JDK_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
 JNI_INC="$JDK_HOME/include"

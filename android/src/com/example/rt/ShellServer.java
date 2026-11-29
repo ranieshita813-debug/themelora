@@ -14,14 +14,16 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
@@ -36,10 +38,24 @@ import java.util.regex.Pattern;
 /**
  * Small HTTP + WebSocket server with no external libraries.
  *
- *   ws://host:PORT/shell           WebSocket shell (first text frame must be {"type":"auth","token":...})
- *   GET /cmd?token=...&cmd=...     run a command via /system/bin/sh -c, returns exit code + output
+ *   ws://host:PORT/shell           WebSocket shell (first text frame must be
+ *                                   {"type":"auth","token":...})
+ *   GET /cmd?cmd=...               run a command via /system/bin/sh -c,
+ *                                   Authorization: Bearer <token>
+ *   GET /install?apk=...           install an APK via pm
+ *   GET /ui?token=...              terminal UI (legacy query-token auth)
  *   GET /files?token=...           list of images in the app folder
  *   GET /files/NAME?token=...      one image
+ *
+ * <p>Authentication:
+ *   - /shell (WebSocket): first text frame must be
+ *     {@code {"type":"auth","token":...}} (unchanged).
+ *   - /cmd: Authorization: Bearer <token> header.
+ *   - /ui, /files: query parameter ?token=... (legacy, for browser UI).
+ *
+ * <p>Command execution:
+ *   - If setup is READY, commands run inside the rootfs through proot.
+ *   - Otherwise, commands run on the host via /system/bin/sh -c.
  */
 public class ShellServer {
 
@@ -51,15 +67,19 @@ public class ShellServer {
     private final File dir;
     private final int port;
     private final Context ctx;
+    private final SetupManager setupMgr;
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private volatile boolean running;
     private ServerSocket server;
+    private int cmdTimeoutSeconds = SetupConstants.DEFAULT_CMD_TIMEOUT_SECONDS;
 
-    public ShellServer(Context ctx, String token, File dir, int port) {
+    public ShellServer(Context ctx, String token, File dir, int port,
+                       SetupManager setupMgr) {
         this.ctx = ctx;
         this.token = token;
         this.dir = dir;
         this.port = port;
+        this.setupMgr = setupMgr;
     }
 
     /** Directory where jniLibs/<abi>/lib<name>.so is installed as an executable file. */
@@ -67,8 +87,34 @@ public class ShellServer {
         return ctx.getApplicationInfo().nativeLibraryDir;
     }
 
+    /** Returns the path to the bundled proot binary, or null if missing. */
+    public File getProotBinary() {
+        File nd = new File(nativeDir());
+        if (nd != null && nd.exists()) {
+            File[] libs = nd.listFiles();
+            if (libs != null) {
+                for (File f : libs) {
+                    if (f.getName().equals("libproot.so") && f.canExecute()) {
+                        return f;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     /** Environment for every shell this server starts (/cmd and the WebSocket PTY). */
-    private String[] shellEnv() {
+    private String[] shellEnv(boolean useRootfs) {
+        if (useRootfs && setupMgr.isSetupReadyAndCurrent(SetupConstants.ROOTFS_VERSION)) {
+            File rootfs = setupMgr.getRootfsDir();
+            return new String[] {
+                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    "HOME=/root",
+                    "TERM=xterm-256color",
+                    "TMPDIR=" + new File(dir, "tmp").getAbsolutePath(),
+                    "PROOT_ROOTFS=" + rootfs.getAbsolutePath(),
+            };
+        }
         return new String[] {
                 "PATH=" + nativeDir() + ":/system/bin:/system/xbin:/vendor/bin:/data/local/tmp",
                 "HOME=" + dir.getAbsolutePath(),
@@ -111,11 +157,20 @@ public class ShellServer {
         Files.write(new File(dir, "shell_rc.sh").toPath(), rc.toString().getBytes(StandardCharsets.UTF_8));
     }
 
+    public void setCmdTimeoutSeconds(int seconds) {
+        this.cmdTimeoutSeconds = Math.max(1, Math.min(seconds, SetupConstants.MAX_CMD_TIMEOUT_SECONDS));
+    }
+
+    public int getCmdTimeoutSeconds() {
+        return cmdTimeoutSeconds;
+    }
+
     public void start() throws IOException {
         writeShellRc();
         server = new ServerSocket();
         server.setReuseAddress(true);
-        server.bind(new InetSocketAddress("0.0.0.0", port));
+        // Bind to loopback only by default for security.
+        server.bind(new InetSocketAddress("127.0.0.1", port));
         running = true;
         pool.execute(() -> {
             while (running) {
@@ -182,26 +237,41 @@ public class ShellServer {
                 send(out, 405, "text/plain", "method not allowed");
                 return;
             }
+
+            // Authentication
+            if ("/cmd".equals(path)) {
+                // Bearer token from Authorization header
+                String authHeader = headers.get("authorization");
+                String given = null;
+                if (authHeader != null && authHeader.startsWith("Bearer ")) {
+                    given = authHeader.substring("Bearer ".length()).trim();
+                }
+                if (!authOk(given)) {
+                    send(out, 401, "text/plain", "unauthorized");
+                    return;
+                }
+                String cmd = queryParam(query, "cmd");
+                if (cmd == null || cmd.isEmpty()) {
+                    serveCmdUi(out);
+                } else {
+                    runCommand(out, cmd);
+                }
+                return;
+            }
+
+            // Legacy query-token auth for /ui, /files (browser UI)
             if (!authOk(queryParam(query, "token"))) {
                 send(out, 401, "text/plain", "unauthorized");
                 return;
             }
-            if ("/cmd".equals(path)) {
-                String tok = queryParam(query, "token");
-                String cmd = queryParam(query, "cmd");
-                if (cmd == null || cmd.isEmpty()) {
-                    serveCmdUi(out, tok);
-                } else {
-                    runCommand(out, tok, cmd);
-                }
-            } else if ("/install".equals(path)) {
-                String tok = queryParam(query, "token");
+
+            if ("/install".equals(path)) {
                 String apk = queryParam(query, "apk");
                 if (apk == null || apk.isEmpty()) {
                     send(out, 400, "text/plain", "missing apk path");
                     return;
                 }
-                runCommand(out, tok, "pm install -r " + apk);
+                runCommand(out, "pm install -r " + apk);
             } else if ("/ui".equals(path)) {
                 serveUi(out, queryParam(query, "token"));
             } else if ("/files".equals(path)) {
@@ -222,7 +292,10 @@ public class ShellServer {
     }
 
     private boolean authOk(String given) {
-        return given != null && MessageDigest.isEqual(
+        if (given == null || token == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
                 given.getBytes(StandardCharsets.UTF_8), token.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -246,21 +319,42 @@ public class ShellServer {
         send(out, 200, "text/html; charset=utf-8", html.toString());
     }
 
-    private void runCommand(OutputStream out, String tok, String cmd) throws IOException {
-        if (!authOk(tok)) {
-            send(out, 401, "text/plain", "unauthorized");
-            return;
-        }
+    /**
+     * Runs a command. If setup is READY, runs inside the rootfs through proot;
+     * otherwise runs on the host via /system/bin/sh -c.
+     */
+    private void runCommand(OutputStream out, String cmd) throws IOException {
         if (cmd == null || cmd.isEmpty()) {
             send(out, 400, "text/plain", "missing cmd");
             return;
         }
 
-        // Load bundled-binary functions (curl, wget...) and merge stderr into stdout.
-        String fullCmd = ". '" + new File(dir, "shell_rc.sh").getAbsolutePath()
-                + "' 2>/dev/null; " + cmd + " 2>&1";
-        String[] envp = shellEnv();
+        boolean useRootfs = setupMgr.isSetupReadyAndCurrent(SetupConstants.ROOTFS_VERSION);
+        File proot = useRootfs ? getProotBinary() : null;
 
+        if (useRootfs && proot == null) {
+            send(out, 500, "text/plain", "setup is READY but proot binary is missing");
+            return;
+        }
+
+        String fullCmd;
+        if (useRootfs) {
+            // Load bundled-binary functions (curl, wget...) and merge stderr into stdout.
+            // shell_rc.sh is sourced inside the rootfs.
+            fullCmd = ". '" + new File(dir, "shell_rc.sh").getAbsolutePath()
+                    + "' 2>/dev/null; " + cmd + " 2>&1";
+            String[] envp = shellEnv(true);
+            runProotCommand(out, proot, fullCmd, envp);
+        } else {
+            fullCmd = cmd + " 2>&1";
+            String[] envp = shellEnv(false);
+            runHostCommand(out, fullCmd, envp);
+        }
+    }
+
+    /** Run a command on the host via /system/bin/sh -c. */
+    private void runHostCommand(OutputStream out, String fullCmd, String[] envp)
+            throws IOException {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         int code;
         try {
@@ -278,7 +372,7 @@ public class ShellServer {
             drain.setDaemon(true);
             drain.start();
 
-            boolean finished = p.waitFor(30, TimeUnit.SECONDS);
+            boolean finished = p.waitFor(cmdTimeoutSeconds, TimeUnit.SECONDS);
             if (!finished) {
                 p.destroyForcibly();
                 try {
@@ -286,7 +380,7 @@ public class ShellServer {
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                 }
-                send(out, 504, "text/plain", "command timed out after 30s");
+                send(out, 504, "text/plain", "command timed out after " + cmdTimeoutSeconds + "s");
                 return;
             }
             try {
@@ -304,7 +398,75 @@ public class ShellServer {
             return;
         }
 
-        // Convention: first line is the exit code, remainder is combined stdout+stderr.
+        String body = code + "\n" + buf.toString(StandardCharsets.UTF_8);
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        String head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n" +
+                "Content-Length: " + b.length + "\r\nConnection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.US_ASCII));
+        out.write(b);
+        out.flush();
+    }
+
+    /** Run a command inside the rootfs through proot. */
+    private void runProotCommand(OutputStream out, File proot, String fullCmd,
+                                 String[] envp) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int code;
+        try {
+            Process p = Runtime.getRuntime().exec(
+                    new String[] {
+                            proot.getAbsolutePath(),
+                            "-r", setupMgr.getRootfsDir().getAbsolutePath(),
+                            "-0",
+                            "-b", "/dev",
+                            "-b", "/proc",
+                            "-b", "/sys",
+                            "-w", "/root",
+                            "-b", setupMgr.getFilesDir().getAbsolutePath() + ":/home/app",
+                            "/usr/bin/env", "-i",
+                            "HOME=/root",
+                            "TERM=xterm-256color",
+                            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                            "/bin/sh", "-l", "-c", fullCmd
+                    },
+                    envp,
+                    null);
+            final ByteArrayOutputStream finalBuf = buf;
+            Thread drain = new Thread(() -> {
+                try (InputStream in = p.getInputStream()) {
+                    in.transferTo(finalBuf);
+                } catch (IOException ignored) {
+                }
+            });
+            drain.setDaemon(true);
+            drain.start();
+
+            boolean finished = p.waitFor(cmdTimeoutSeconds, TimeUnit.SECONDS);
+            if (!finished) {
+                p.destroyForcibly();
+                try {
+                    p.waitFor(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+                send(out, 504, "text/plain", "command timed out after " + cmdTimeoutSeconds + "s");
+                return;
+            }
+            try {
+                drain.join(1_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            code = p.exitValue();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            send(out, 500, "text/plain", "interrupted");
+            return;
+        } catch (IOException e) {
+            send(out, 500, "text/plain", "command failed to start: " + e.getMessage());
+            return;
+        }
+
         String body = code + "\n" + buf.toString(StandardCharsets.UTF_8);
         byte[] b = body.getBytes(StandardCharsets.UTF_8);
         String head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n" +
@@ -335,7 +497,7 @@ public class ShellServer {
             "<title>Terminal — remote-shell</title>" +
             "<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>" +
             "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Ubuntu+Mono:wght@400;700&family=Ubuntu:wght@400;500;700&display=swap\">" +
-            "<link rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css\">" +
+            "<script src=\"https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css\"></script>" +
             "<script src=\"https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js\"></script>" +
             "<script src=\"https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js\"></script>" +
             "<style>" +
@@ -417,7 +579,7 @@ public class ShellServer {
             ".panel h2 { margin: 0 0 8px; font-size: 13px; color: #8ae234; } .panel p { margin: 0 0 10px; font-size: 12px; color: #b4b2aa; }" +
             ".panel input { width: 100%; padding: 6px 8px; margin-bottom: 6px; background: #0b0c0c; border: 1px solid #333; color: #eee; border-radius: 4px; font-family: inherit; font-size: 12px; box-sizing: border-box; }" +
             ".panel .row { display: flex; gap: 6px; margin-bottom: 6px; } .panel .btn { flex: 1; }" +
-            ".panel .mono { font-family: \"Ubuntu Mono\", monospace; font-size: 11px; word-break: break-all; white-space: pre-wrap; }" +
+            ".panel .mono { font-family: \"Ubuntu Mono\", monospace; font-size: 11px; white-space: pre-wrap; }" +
             "#output { background: #0b0c0c; border: 1px solid #333; border-radius: 4px; padding: 10px; font-family: \"Ubuntu Mono\", monospace; font-size: 11px; white-space: pre-wrap; color: #8ae234; max-height: 60vh; overflow: auto; }" +
             ".err { color: #ef2929; } .ok { color: #8ae234; } .exit { color: #fce94f; margin-top: 6px; font-size: 11px; }" +
             "</style></head><body>" +
@@ -447,9 +609,9 @@ public class ShellServer {
             "  const cmd = document.getElementById('cmdInput').value.trim();" +
             "  if (!cmd) return;" +
             "  log('<span class=\"err\">> ' + escapeHtml(cmd) + '</span>');" +
-            "  const url = 'http://' + host + '/cmd?token=' + encodeURIComponent(token) + '&cmd=' + encodeURIComponent(cmd);" +
+            "  const url = 'http://' + host + '/cmd?cmd=' + encodeURIComponent(cmd);" +
             "  try {" +
-            "    const resp = await fetch(url);" +
+            "    const resp = await fetch(url, {headers: {'Authorization': 'Bearer ' + token}});" +
             "    const text = await resp.text();" +
             "    const nl = text.indexOf('\\n');" +
             "    const code = nl >= 0 ? text.slice(0, nl) : '?';" +
@@ -465,15 +627,12 @@ public class ShellServer {
             "document.getElementById('cmdInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });" +
             "document.getElementById('btnClear').addEventListener('click', () => { clearOut(); });" +
             "document.getElementById('btnBack').addEventListener('click', () => { history.back(); });" +
-            "document.getElementById('btnStop').addEventListener('click', () => { log('<span class=\"err\">stopped (server-side 30s timeout applies)</span>'); });" +
+            "document.getElementById('btnStop').addEventListener('click', () => { log('<span class=\"err\">stopped (server-side timeout applies)</span>'); });" +
             "</script></body></html>";
 
-    private void serveCmdUi(OutputStream out, String tok) throws IOException {
-        if (!authOk(tok)) {
-            send(out, 401, "text/plain", "unauthorized");
-            return;
-        }
-        String page = CMD_PAGE.replace("{{TOKEN}}", tok);
+    private void serveCmdUi(OutputStream out) throws IOException {
+        // /cmd UI is served without token (uses Bearer auth via JS)
+        String page = CMD_PAGE;
         byte[] b = page.getBytes(StandardCharsets.UTF_8);
         String head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
                 "Content-Length: " + b.length + "\r\nConnection: close\r\n\r\n";
@@ -589,10 +748,11 @@ public class ShellServer {
         }
         s.setSoTimeout(0);
 
-        // Controlling-terminal PTY shell. shellEnv() sets ENV so interactive sh loads shell_rc.sh.
+        // Controlling-terminal PTY shell inside rootfs if READY.
+        boolean useRootfs = setupMgr.isSetupReadyAndCurrent(SetupConstants.ROOTFS_VERSION);
         final PtyHelper shell;
         try {
-            shell = PtyHelper.start(dir.getAbsolutePath(), shellEnv());
+            shell = PtyHelper.start(dir.getAbsolutePath(), shellEnv(useRootfs));
         } catch (Throwable e) {
             // IOException, or UnsatisfiedLinkError if libmalorapty.so is missing.
             writeFrame(out, 8, closePayload(1011));
