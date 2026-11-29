@@ -6,7 +6,7 @@ import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.File;
-import java.io.PrintWriter;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -45,6 +45,7 @@ public class ShellServer {
     private final String token;
     private final File dir;
     private final int port;
+    private final File busybox;
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private volatile boolean running;
     private ServerSocket server;
@@ -53,6 +54,18 @@ public class ShellServer {
         this.token = token;
         this.dir = dir;
         this.port = port;
+        // Look for a bundled busybox binary in the app's files dir (provides curl,
+        // wget, tar, unzip, vi, and 300+ Unix tools without Termux).
+        this.busybox = new File(dir, "busybox");
+        if (!this.busybox.exists()) {
+            // Also check for a busybox placed at startup via copyBusyboxFromAssets.
+            File alt = new File(dir, "busybox-arm64");
+            if (alt.exists()) {
+                alt.setExecutable(true);
+            }
+        } else {
+            this.busybox.setExecutable(true);
+        }
     }
 
     public void start() throws IOException {
@@ -137,6 +150,13 @@ public class ShellServer {
                 } else {
                     runCommand(out, tok, cmd);
                 }
+            } else if ("/install".equals(path)) {
+                String apk = queryParam(query, "apk");
+                if (apk == null || apk.isEmpty()) {
+                    send(out, 400, "text/plain", "missing apk path");
+                    return;
+                }
+                runCommand(out, tok, "pm install -r " + apk);
             } else if ("/ui".equals(path)) {
                 serveUi(out, queryParam(query, "token"));
             } else if ("/files".equals(path)) {
@@ -195,6 +215,13 @@ public class ShellServer {
         // instead of being silently dropped.
         String fullCmd = cmd + " 2>&1";
 
+        // Prepend busybox if available so commands like curl, wget, tar, unzip, vi
+        // work without Termux installed.
+        String busyboxPrefix = "";
+        if (busybox != null && busybox.exists() && busybox.canExecute()) {
+            busyboxPrefix = busybox.getAbsolutePath() + " -- ";
+        }
+
         // Build a Termux-aware PATH so commands like pkg, curl, tsu, etc. resolve
         // without absolute paths. Check common Termux install locations.
         String termuxPrefix = null;
@@ -225,6 +252,9 @@ public class ShellServer {
                                       : "TERMUX_HOME=",
                 "TMPDIR=" + new File(dir, "tmp").getAbsolutePath(),
         };
+
+        // Wrap the command with busybox when available.
+        fullCmd = busyboxPrefix + fullCmd;
 
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         int code;
