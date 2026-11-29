@@ -426,13 +426,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     console = _build_console(args.no_color, args.color)
 
     if args.command in (None, "repl", "cp"):
-        console.print(
-            Panel.fit(
-                f"[bold]{APP_NAME}[/bold] v{__version__}\n"
-                "[dim]Turn shellcode into verified Linux ELF executables and Android APK containers.[/dim]",
-                border_style="cyan",
+        if Panel is not None:
+            console.print(
+                Panel.fit(
+                    f"[bold]{APP_NAME}[/bold] v{__version__}\n"
+                    "[dim]Turn shellcode into verified Linux ELF executables and Android APK containers.[/dim]",
+                    border_style="cyan",
+                )
             )
-        )
+        else:
+            print(f"{APP_NAME} v{__version__}")
+            print("Turn shellcode into verified Linux ELF executables and Android APK containers.")
 
     if args.command is None:
         if args.shellcode is None and args.file is None and sys.stdin.isatty():
