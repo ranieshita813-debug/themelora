@@ -16,7 +16,11 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import shutil
+import select
 import sys
+import termios
+import tty
 from typing import List, Optional
 
 try:
@@ -50,6 +54,7 @@ except Exception:  # pragma: no cover - rich optional
 from malora import controlpanel, ui
 from malora._version import __version__
 from malora.build import build_elf
+from malora.repl.commands import COMMANDS, dispatch
 from malora.wsclient import WebSocketError, run_cmd, run_shell
 from malora.constants import (
     DEFAULT_BADCHARS,
@@ -407,6 +412,332 @@ def _cmd_ws(args: argparse.Namespace, console: Console) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Interactive interface (run `malora` with no arguments)
+# ---------------------------------------------------------------------------
+
+
+def _clear_screen() -> None:
+    sys.stdout.write("\033[2J\033[H")
+    sys.stdout.flush()
+
+
+def _draw_header(stream) -> None:
+    """Draw the header with app name and version."""
+    stream.write("\033[1;1H")
+    stream.write("\033[48;2;17;17;17m")  # background #111111
+    stream.write("\033[38;2;200;200;200m")  # light gray text
+    stream.write(f"\033[1m{APP_NAME} v{__version__}\033[0m")
+    stream.write("\n")
+    stream.write("\033[38;2;153;153;153m")  # muted
+    stream.write("Turn shellcode into verified Linux ELF executables and Android APK containers.\n")
+    stream.write("\033[0m")
+    stream.flush()
+
+
+def _draw_input_bar(stream, current_text: str = "", suggestions: Optional[List[str]] = None, selected_idx: int = -1) -> None:
+    """Draw full-width borderless input bar with #11111 background."""
+    cols, rows = shutil.get_terminal_size((80, 24))
+    bar_row = rows - 1
+
+    # Clear bottom 3 lines for suggestions + input
+    for r in range(bar_row - 2, bar_row + 1):
+        stream.write(f"\033[{r};1H\033[48;2;17;17;17m\033[38;2;236;236;236m{' ' * cols}\033[0m")
+
+    # Draw suggestions (up to 3 lines above input)
+    if suggestions:
+        for idx, suggestion in enumerate(suggestions[:3]):
+            line = bar_row - 2 + idx
+            prefix = "▶ " if idx == selected_idx else "  "
+            if idx == selected_idx:
+                stream.write(f"\033[{line};1H\033[48;2;17;17;17m\033[38;2;200;200;200m\033[1m{prefix}{suggestion}\033[0m")
+                # fill rest with bg
+                remaining = cols - len(prefix) - len(suggestion)
+                if remaining > 0:
+                    stream.write(" " * remaining)
+            else:
+                stream.write(f"\033[{line};1H\033[48;2;17;17;17m\033[38;2;153;153;153m{prefix}{suggestion}\033[0m")
+                remaining = cols - len(prefix) - len(suggestion)
+                if remaining > 0:
+                    stream.write(" " * remaining)
+
+    # Draw input bar with white text on #11111 background
+    stream.write(f"\033[{bar_row};1H\033[48;2;17;17;17m\033[38;2;236;236;236m{' ' * cols}\033[0m")
+    prompt_text = f"> {current_text}"
+    stream.write(f"\033[{bar_row};1H\033[48;2;17;17;17m\033[38;2;236;236;236m{prompt_text}")
+    stream.flush()
+    # Position cursor after prompt
+    sys.stdout.write(f"\033[{bar_row};{len(prompt_text) + 1}H")
+    sys.stdout.flush()
+
+
+def _get_command_suggestions(text: str) -> List[str]:
+    """Get tool suggestions for text starting with /."""
+    if not text.startswith("/"):
+        return []
+    prefix = text[1:]
+    suggestions = []
+    for name in sorted(COMMANDS.keys()):
+        if name.startswith(prefix):
+            suggestions.append(name)
+    return suggestions
+
+
+def _run_ws_interactive() -> int:
+    """Prompt for IP + token and connect via WebSocket shell."""
+    import tty
+    import termios
+
+    print("\n--- WebSocket Shell ---")
+    print("Enter connection details:")
+    ip = input("IP address: ").strip()
+    if not ip:
+        print("No IP given. Returning to interface.")
+        return 0
+    token = input("Token: ").strip()
+    if not token:
+        print("No token given. Returning to interface.")
+        return 0
+    url = f"ws://{ip}:8080/shell"
+    print(f"Connecting to {url} ... (Ctrl-D to exit)")
+    print()
+    try:
+        run_shell(url, token=token)
+    except WebSocketError as exc:
+        ui.error(str(exc))
+        return 1
+    print()
+    print("Session ended. Press Enter to return to interface.")
+    input()
+    return 0
+
+
+def _interactive_interface(console: Console) -> int:
+    """Run the full-screen interactive interface."""
+    import readline
+
+    # Set up tab completion for / commands
+    def completer(text: str, state: int) -> Optional[str]:
+        suggestions = _get_command_suggestions(text)
+        if state < len(suggestions):
+            return suggestions[state]
+        return None
+
+    readline.set_completer(completer)
+    readline.set_completer_delims(" \t\n")
+    readline.parse_and_bind("tab: complete")
+    readline.parse_and_bind("set show-all-if-ambiguous on")
+
+    _clear_screen()
+    _draw_header(sys.stdout)
+
+    session = Session()
+    current_text = ""
+    suggestions: List[str] = []
+    selected_idx = -1
+
+    old_settings = None
+    is_tty = sys.stdin.isatty()
+
+    if is_tty:
+        old_settings = termios.tcgetattr(sys.stdin)
+        tty.setcbreak(sys.stdin.fileno())
+
+    try:
+        while True:
+            if current_text.startswith("/"):
+                suggestions = _get_command_suggestions(current_text)
+            else:
+                suggestions = []
+                selected_idx = -1
+
+            _draw_input_bar(sys.stdout, current_text, suggestions, selected_idx)
+
+            # Read one character
+            r, _, _ = select.select([sys.stdin], [], [], 0.1)
+            if not r:
+                continue
+            ch = sys.stdin.read(1)
+            if not ch:
+                continue
+
+            if ord(ch) == 3:  # Ctrl-C
+                raise KeyboardInterrupt
+            if ord(ch) == 4:  # Ctrl-D
+                raise EOFError
+            if ord(ch) == 13 or ord(ch) == 10:  # Enter
+                sys.stdout.write("\r\n")
+                sys.stdout.flush()
+                if not current_text.strip():
+                    continue
+                cmd = current_text.strip()
+
+                if cmd == "/help" or cmd == "/?":
+                    print()
+                    ui.action("Commands", "accent")
+                    ui.table([
+                        ("/help", "show this list"),
+                        ("/ws", "open WebSocket shell"),
+                        ("/doctor", "check the toolchain"),
+                        ("/config", "show configuration"),
+                        ("/exit", "quit"),
+                        ("<shellcode>", "build shellcode to ELF"),
+                    ])
+                    print("Press Enter to continue...")
+                    input()
+                    _clear_screen()
+                    _draw_header(sys.stdout)
+                    current_text = ""
+                    suggestions = []
+                    selected_idx = -1
+                    continue
+
+                if cmd == "/ws" or cmd == "/websocket":
+                    _run_ws_interactive()
+                    _clear_screen()
+                    _draw_header(sys.stdout)
+                    current_text = ""
+                    suggestions = []
+                    selected_idx = -1
+                    continue
+
+                if cmd == "/exit" or cmd == "/quit" or cmd == "/q":
+                    ui.info("Goodbye")
+                    return 0
+
+                if cmd == "/doctor":
+                    _cmd_doctor(args_namespace(), console)
+                    print("Press Enter to continue...")
+                    input()
+                    _clear_screen()
+                    _draw_header(sys.stdout)
+                    current_text = ""
+                    suggestions = []
+                    selected_idx = -1
+                    continue
+
+                if cmd == "/config":
+                    _cmd_config(args_namespace(), console)
+                    print("Press Enter to continue...")
+                    input()
+                    _clear_screen()
+                    _draw_header(sys.stdout)
+                    current_text = ""
+                    suggestions = []
+                    selected_idx = -1
+                    continue
+
+                if cmd.startswith("/"):
+                    parts = cmd.split(maxsplit=1)
+                    arg = parts[1].strip() if len(parts) > 1 else ""
+                    try:
+                        dispatch(session, parts[0].lower(), arg)
+                    except MaloraError as exc:
+                        ui.error(str(exc))
+                    print("Press Enter to continue...")
+                    input()
+                    _clear_screen()
+                    _draw_header(sys.stdout)
+                    current_text = ""
+                    suggestions = []
+                    selected_idx = -1
+                    continue
+
+                # Treat as shellcode - try multiple formats
+                try:
+                    data = parse_shellcode(cmd, "hex")
+                    session = Session()
+                    build_payload(session, data)
+                except MaloraError:
+                    try:
+                        data = parse_shellcode(cmd, "c")
+                        session = Session()
+                        build_payload(session, data)
+                    except MaloraError:
+                        try:
+                            data = parse_shellcode(cmd, "base64")
+                            session = Session()
+                            build_payload(session, data)
+                        except MaloraError as exc:
+                            ui.error(str(exc))
+                print("Press Enter to continue...")
+                input()
+                _clear_screen()
+                _draw_header(sys.stdout)
+                current_text = ""
+                suggestions = []
+                selected_idx = -1
+                continue
+
+            if ord(ch) == 8 or ord(ch) == 127:  # Backspace
+                if current_text:
+                    current_text = current_text[:-1]
+                    selected_idx = -1
+                continue
+            if ord(ch) == 9:  # Tab
+                if suggestions:
+                    selected_idx = (selected_idx + 1) % len(suggestions)
+                    current_text = "/" + suggestions[selected_idx]
+                continue
+            if ord(ch) == 27:  # Escape sequence (arrow keys)
+                ch2 = sys.stdin.read(1) if is_tty else ""
+                ch3 = sys.stdin.read(1) if is_tty else ""
+                if ch2 == "[":
+                    if ch3 == "A":  # Up arrow
+                        if suggestions:
+                            selected_idx = (selected_idx - 1) % len(suggestions)
+                            if selected_idx >= 0:
+                                current_text = "/" + suggestions[selected_idx]
+                    elif ch3 == "B":  # Down arrow
+                        if suggestions:
+                            selected_idx = (selected_idx + 1) % len(suggestions)
+                            current_text = "/" + suggestions[selected_idx]
+                continue
+            else:
+                current_text += ch
+                selected_idx = -1
+
+    except EOFError:
+        pass
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if old_settings is not None:
+            termios.tcsetattr(sys.stdin, termios.TCSADRAIN, old_settings)
+
+    print()
+    ui.info("Goodbye")
+    return 0
+
+
+def args_namespace() -> argparse.Namespace:
+    """Create a minimal namespace for subcommand calls."""
+    return argparse.Namespace(
+        no_color=False,
+        color=False,
+        shellcode=None,
+        file=None,
+        format="auto",
+        output="malora_out",
+        apk=False,
+        no_installable=False,
+        arch=None,
+        base=None,
+        badchars=None,
+        no_exit_stub=False,
+        strip=False,
+        keep=False,
+        run=False,
+        installable=True,
+        exit_stub=True,
+        rows=24,
+        cols=80,
+        cmd=None,
+        url=None,
+        token=None,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
@@ -415,25 +746,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     console = _build_console(args.no_color, args.color)
-
-    if args.command in (None, "cp"):
-        if Panel is not None:
-            console.print(
-                Panel.fit(
-                    f"[bold]{APP_NAME}[/bold] v{__version__}\n"
-                    "[dim]Turn shellcode into verified Linux ELF executables and Android APK containers.[/dim]",
-                    border_style="cyan",
-                )
-            )
-        else:
-            print(f"{APP_NAME} v{__version__}")
-            print("Turn shellcode into verified Linux ELF executables and Android APK containers.")
-
-    if args.command is None:
-        if args.shellcode is None and args.file is None and sys.stdin.isatty():
-            parser.print_help()
-            return 0
-        return _cmd_build(args, console)
 
     if args.command == "build":
         return _cmd_build(args, console)
@@ -446,8 +758,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "ws":
         return _cmd_ws(args, console)
 
-    parser.print_help()
-    return 0
+    # No command — run interactive interface
+    return _interactive_interface(console)
 
 
 if __name__ == "__main__":
