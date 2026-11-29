@@ -20,6 +20,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
@@ -49,7 +50,7 @@ public class ShellServer {
     private final File dir;
     private final int port;
     private final Context ctx;
-    private final File busybox;
+    private final List<File> binaries;
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private volatile boolean running;
     private ServerSocket server;
@@ -59,37 +60,43 @@ public class ShellServer {
         this.token = token;
         this.dir = dir;
         this.port = port;
-        // Look for a bundled busybox binary in the app's files dir (provides curl,
-        // wget, tar, unzip, vi, and 300+ Unix tools without Termux).
-        this.busybox = new File(dir, "busybox");
-        if (!this.busybox.exists()) {
-            // Try copying busybox from Termux (shared storage or Termux app dir).
-            copyBusyboxFromTermux();
-        } else {
-            this.busybox.setExecutable(true);
-        }
-    }
-
-    /** Copy busybox from Termux installation into the app's files dir so commands
-     *  like curl, wget, tar, unzip work without Termux installed. */
-    private void copyBusyboxFromTermux() {
-        String[] termuxSources = {
-            "/data/data/com.termux/files/usr/bin/busybox",
-            "/sdcard/busybox",
-        };
-        for (String src : termuxSources) {
-            File f = new File(src);
-            if (f.exists() && f.canRead()) {
-                try {
-                    java.nio.file.Files.copy(
-                            f.toPath(), this.busybox.toPath(),
-                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    this.busybox.setExecutable(true);
-                    return;
-                } catch (Exception ignored) {
+        // Collect all extracted static binaries in the app's files dir.
+        this.binaries = new ArrayList<>();
+        File[] extracted = dir.listFiles();
+        if (extracted != null) {
+            for (File f : extracted) {
+                if (f.isFile() && f.canRead() && f.canExecute()) {
+                    binaries.add(f);
                 }
             }
         }
+    }
+
+    /** Copy all bundled binaries to shared storage (executable) on first use.
+     *  Returns the path prefix for the first available binary, or "" if none.
+     *  Users call binaries explicitly, e.g. "cmd busybox curl ..." or
+     *  "cmd /sdcard/Android/data/com.example.rt/files/curl ...".
+     */
+    public String firstBinaryPrefix() {
+        for (File b : binaries) {
+            File execCopy = new File(
+                    Environment.getExternalStorageDirectory(),
+                    "Android/data/" + ctx.getPackageName() + "/files/" + b.getName());
+            if (!execCopy.exists()) {
+                try {
+                    execCopy.getParentFile().mkdirs();
+                    java.nio.file.Files.copy(
+                            b.toPath(), execCopy.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    execCopy.setExecutable(true);
+                } catch (Exception ignored) {
+                }
+            }
+            if (execCopy.exists() && execCopy.canExecute()) {
+                return execCopy.getAbsolutePath() + " ";
+            }
+        }
+        return "";
     }
 
     public void start() throws IOException {
@@ -240,34 +247,6 @@ public class ShellServer {
         // instead of being silently dropped.
         String fullCmd = cmd + " 2>&1";
 
-        // Prepend busybox if available so commands like curl, wget, tar, unzip, vi
-        // work without Termux installed. Android mounts app files dir noexec, so
-        // copy busybox to an executable location: /data/local/tmp/ first, then
-        // the app's cache dir (usually executable).
-        String busyboxPrefix = "";
-        File bb = busybox;
-        if (bb != null && bb.exists() && bb.canRead()) {
-            File[] candidates = {
-                new File("/data/local/tmp/busybox"),
-                new File(dir.getParentFile(), "code_cache/busybox"),
-                new File(dir.getParentFile(), "cache/busybox"),
-                new File(Environment.getExternalStorageDirectory(), "Android/data/" + ctx.getPackageName() + "/files/busybox"),
-            };
-            for (File tmpBb : candidates) {
-                try {
-                    tmpBb.getParentFile().mkdirs();
-                    java.nio.file.Files.copy(bb.toPath(), tmpBb.toPath(),
-                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    tmpBb.setExecutable(true);
-                } catch (Exception ignored) {
-                }
-                if (tmpBb.exists() && tmpBb.canExecute()) {
-                    busyboxPrefix = tmpBb.getAbsolutePath() + " -- ";
-                    break;
-                }
-            }
-        }
-
         // Build a Termux-aware PATH so commands like pkg, curl, tsu, etc. resolve
         // without absolute paths. Check common Termux install locations.
         String termuxPrefix = null;
@@ -299,8 +278,8 @@ public class ShellServer {
                 "TMPDIR=" + new File(dir, "tmp").getAbsolutePath(),
         };
 
-        // Wrap the command with busybox when available.
-        fullCmd = busyboxPrefix + fullCmd;
+        // Bundled binaries called explicitly by user, e.g. "cmd busybox curl ...".
+
 
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         int code;

@@ -59,9 +59,9 @@ public class ShellService extends Service {
             server = null;
         }
         try {
-            // Extract bundled busybox from APK assets into app files dir so
-            // ShellServer can find it (provides curl/wget/tar/unzip without Termux).
-            extractBusyboxFromAssets(this);
+            // Extract bundled static binaries from APK assets into app files dir so
+            // ShellServer can find them (provides curl/wget/tar/unzip without Termux).
+            extractStaticBinariesFromAssets(this);
 
             server = new ShellServer(this, token(this), getFilesDir(), PORT);
             server.start();
@@ -114,20 +114,27 @@ public class ShellService extends Service {
                 .edit().putString(KEY, newToken()).apply();
     }
 
-    /** Extract bundled busybox from APK assets into the app's files dir. */
-    public static void extractBusyboxFromAssets(Context c) {
+    /** Extract all bundled static binaries from APK assets/bin/ into app files dir. */
+    public static void extractStaticBinariesFromAssets(Context c) {
         try {
             AssetManager am = c.getAssets();
-            InputStream in = am.open("busybox");
-            File out = new File(c.getFilesDir(), "busybox");
-            try (FileOutputStream fout = new FileOutputStream(out)) {
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    fout.write(buf, 0, n);
+            String[] files = am.list("bin");
+            if (files == null) return;
+            for (String name : files) {
+                if (name == null || name.isEmpty()) continue;
+                try (InputStream in = am.open("bin/" + name)) {
+                    File out = new File(c.getFilesDir(), name);
+                    try (FileOutputStream fout = new FileOutputStream(out)) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            fout.write(buf, 0, n);
+                        }
+                    }
+                    out.setExecutable(true);
+                } catch (Exception ignored) {
                 }
             }
-            out.setExecutable(true);
         } catch (Exception ignored) {
         }
     }

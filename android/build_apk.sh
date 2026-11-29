@@ -24,14 +24,31 @@ JNI_INC="/data/data/com.termux/files/usr/lib/jvm/java-21-openjdk/include"
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex" "$NATIVE_OUT" "$OUT/assets"
 
-# Bundle busybox from Termux into the APK so curl/wget/tar/unzip work
+# Bundle static binaries from android/static-bin/ into the APK assets.
+# These are extracted at runtime and provide curl/wget/tar/unzip/etc.
 # without Termux installed on the target device.
+mkdir -p "$OUT/assets/bin"
+
+# 1) Bundle any user-provided static binaries from android/static-bin/
+STATIC_BIN_DIR="$ROOT/static-bin"
+if [ -d "$STATIC_BIN_DIR" ]; then
+  for f in "$STATIC_BIN_DIR"/*; do
+    [ -f "$f" ] || continue
+    cp "$f" "$OUT/assets/bin/"
+    chmod +x "$OUT/assets/bin/$(basename "$f")"
+    echo "    Bundled static binary: $(basename "$f")"
+  done
+else
+  echo "    No static-bin/ directory found (create android/static-bin/ for custom binaries)"
+fi
+
+# 2) Bundle busybox from Termux as fallback for curl/wget/tar/unzip
 TERMUX_BUSYBOX="/data/data/com.termux/files/usr/bin/busybox"
 if [ -f "$TERMUX_BUSYBOX" ]; then
-  cp "$TERMUX_BUSYBOX" "$OUT/assets/busybox"
+  cp "$TERMUX_BUSYBOX" "$OUT/assets/bin/busybox"
   echo "    Bundled busybox from Termux ($TERMUX_BUSYBOX)"
 else
-  echo "    warn: Termux busybox not found at $TERMUX_BUSYBOX; skipping bundle"
+  echo "    warn: Termux busybox not found at $TERMUX_BUSYBOX"
 fi
 
 echo "==> 1/4 Building native PTY library (arm64-v8a)"
