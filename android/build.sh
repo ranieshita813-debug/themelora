@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/data/data/com.termux/files/usr/bin/env bash
 # Build RemoteTerminal.apk without Gradle, using Android SDK command-line tools.
 # Needs: JDK 17+, Android SDK with build-tools and platforms;android-34,
 #        aarch64-linux-android-clang (termux ndk) for the PTY native lib, and zip.
