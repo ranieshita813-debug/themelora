@@ -74,15 +74,15 @@ public final class TarExtractor {
                     break;
                 }
 
-                String name = new String(header, NAME_FIELD, 100,
-                        StandardCharsets.UTF_8).trim();
+                String name = NullSanitizer.strip(new String(header, NAME_FIELD, 100,
+                        StandardCharsets.UTF_8).trim());
                 String modeStr = new String(header, MODE_FIELD, 8,
                         StandardCharsets.UTF_8).trim();
                 String sizeStr = new String(header, SIZE_FIELD, 12,
                         StandardCharsets.UTF_8).trim();
                 byte typeflag = header[TYPEFLAG_FIELD];
-                String linkName = new String(header, LINKNAME_FIELD, 100,
-                        StandardCharsets.UTF_8).trim();
+                String linkName = NullSanitizer.strip(new String(header, LINKNAME_FIELD, 100,
+                        StandardCharsets.UTF_8).trim());
 
                 long size = parseOctal(sizeStr);
 
